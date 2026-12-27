@@ -32,9 +32,10 @@ FEG = Path("/tmp/eric_feg_site_daily.pkl")
 OSS = Path("/tmp/eric_oss_all_daily.pkl")
 BOOK = ROOT / "FEGE_Choked_Flat_Sites_Ericsson_v42.xlsx"
 CHARTS = Path("/tmp/eric_solved_all_charts")
-OUT = ROOT / "Solved_Sites_Ericsson_LongTrend_v10.pptx"
+OUT = ROOT / "Solved_Sites_Ericsson_LongTrend_v11.pptx"
 OSS_RAW = Path("/tmp/eric_raw/oss")
 CELL_CACHE = Path("/tmp/eric_solved_cells_all_26dec.pkl")
+CELL_DAILY = Path("/tmp/eric_solved_cells_daily_26dec.pkl")
 
 PRE_START = pd.Timestamp("2026-10-30")
 PRE_END = pd.Timestamp("2026-11-01")
@@ -241,7 +242,11 @@ def _volume_scale(axis, values):
     low = float(series.min())
     high = float(series.max())
     span = max(high - low, high * 0.04)
-    axis.set_ylim(max(0.0, low - span * 0.18), high + span * 0.12)
+    pad = max(span * 0.06, high * 0.015)
+    bottom = low - pad
+    if low <= pad:
+        bottom = 0.0
+    axis.set_ylim(bottom, high + pad)
 
 
 def _chart(path, feg, oss, site, base, step):
@@ -292,6 +297,29 @@ def _chart(path, feg, oss, site, base, step):
     _style_axis(ax_tp)
 
     fig.savefig(path, dpi=120, bbox_inches="tight", facecolor="white")
+    plt.close(fig)
+
+
+def _cell_chart(path, daily, site, cell):
+    fig, axes = plt.subplots(2, 1, figsize=(12.4, 4.35), sharex=True, facecolor="white")
+    days = pd.to_datetime(daily["day"])
+    bar_colors = [OCT_COLOR if PRE_START <= day <= PRE_END else DEC_COLOR if LATE_START <= day <= LATE_END else VOL_COLOR for day in days]
+    axes[0].bar(days, daily["vol"], color=bar_colors, width=0.85, zorder=3)
+    axes[0].set_title(f"{site}   ·   {cell}   ·   Data volume", loc="left", fontsize=12, color="#0B2545", fontweight="bold")
+    axes[0].set_ylabel("GB", fontsize=9)
+    _volume_scale(axes[0], daily["vol"])
+    tp = pd.to_numeric(daily["tp"], errors="coerce").replace([np.inf, -np.inf], np.nan)
+    axes[1].plot(days, tp, color=TP_COLOR, lw=2.2, zorder=3)
+    _window_line(axes[1], days, tp, PRE_START, PRE_END, OCT_COLOR)
+    _window_line(axes[1], days, tp, LATE_START, LATE_END, DEC_COLOR)
+    axes[1].set_title("DL user throughput", loc="left", fontsize=12, color="#9F1239", fontweight="bold")
+    axes[1].set_ylabel("Mbps", fontsize=9)
+    for axis in axes:
+        _bands(axis)
+        _style_axis(axis)
+    _volume_scale(axes[0], daily["vol"])
+    fig.tight_layout()
+    fig.savefig(path, dpi=110, facecolor="white")
     plt.close(fig)
 
 
@@ -388,6 +416,34 @@ def _add_site_slide(prs, blank, item, offset, total, png, page, pages, clear: bo
     _footer(slide, page, pages)
 
 
+def _cell_daily(sites: set[str]) -> pd.DataFrame:
+    if CELL_DAILY.exists():
+        cached = pd.read_pickle(CELL_DAILY)
+        if set(cached["site"]) <= sites and len(cached):
+            return cached
+    cols = [
+        "Date",
+        "Site Name",
+        "EUtranCell Id",
+        "Total Traffic (GB)",
+        "Average User Throughput in DownLink (Mbps)_Num",
+        "Average User Throughput in DownLink (Mbps)_Denom",
+    ]
+    frames = []
+    for path in sorted(OSS_RAW.glob("*/*.csv")):
+        part = pd.read_csv(path, usecols=cols)
+        part = part[part["Site Name"].isin(sites)]
+        frames.append(part)
+    raw = pd.concat(frames, ignore_index=True)
+    raw = raw[~raw["EUtranCell Id"].astype(str).str[7:10].eq("L09")].copy()
+    raw["day"] = pd.to_datetime(raw["Date"].astype(str) + "-2026", format="%d-%b-%Y")
+    raw["tp"] = raw["Average User Throughput in DownLink (Mbps)_Num"] / raw["Average User Throughput in DownLink (Mbps)_Denom"]
+    daily = raw.rename(columns={"Site Name": "site", "EUtranCell Id": "cell", "Total Traffic (GB)": "vol"})
+    daily = daily[["site", "cell", "day", "vol", "tp"]]
+    daily.to_pickle(CELL_DAILY)
+    return daily
+
+
 def _solved_cells(sites: set[str]) -> pd.DataFrame:
     if CELL_CACHE.exists():
         cached = pd.read_pickle(CELL_CACHE)
@@ -478,9 +534,14 @@ def build():
         ascending=[False, False, False, True],
     )
     cells = _solved_cells(set(solved["site"]))
-    cell_pages = (len(cells) + 15) // 16
+    daily = _cell_daily(set(solved["site"]))
+    improved_cells = cells[cells.tp_1 > cells.tp_0].copy()
+    site_order = (
+        improved_cells.groupby("site", as_index=False).tp_0.min().sort_values(["tp_0", "site"])["site"].tolist()
+    )
+    site_order.extend(site for site in solved["site"] if site not in site_order)
     list_pages = (len(solved) + 16) // 17
-    pages = 5 + cell_pages + list_pages + len(solved) + 1
+    pages = 4 + list_pages + len(improved_cells) + len(solved) + 1
     prs = Presentation()
     prs.slide_width = Inches(13.333)
     prs.slide_height = Inches(7.5)
@@ -502,65 +563,42 @@ def build():
     vol_up = int((solved.vol1 > solved.vol0).sum())
     vol_held = int((solved.vol1 <= solved.vol0).sum())
 
-    slide = prs.slides.add_slide(blank)
-    _header(slide, prs, "Combined summary — solved sites", f"{len(solved)} sites")
-    tiles = [
-        ("DL user throughput", f"{tp_oct:.2f} → {tp_dec:.2f} Mbps", f"Up {tp_dec - tp_oct:.2f} Mbps  ({(tp_dec / tp_oct - 1) * 100:.0f}%)"),
-        ("Data volume", f"{vol_oct:,.0f} → {vol_dec:,.0f} GB/day", f"Up {vol_dec - vol_oct:,.0f} GB  ({(vol_dec / vol_oct - 1) * 100:.0f}%)"),
-    ]
-    for i, (label, value, delta) in enumerate(tiles):
-        left = Inches(0.28 + i * 6.45)
-        card = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, left, Inches(1.05), Inches(6.20), Inches(1.55))
-        card.fill.solid()
-        card.fill.fore_color.rgb = RGBColor(0xF8, 0xFA, 0xFC)
-        card.line.color.rgb = RGBColor(0xCB, 0xD5, 0xE1)
-        box = slide.shapes.add_textbox(left + Inches(0.16), Inches(1.14), Inches(5.88), Inches(1.35))
-        box.text_frame.word_wrap = True
-        _set_run(box.text_frame.paragraphs[0], label, 13, NAVY, True)
-        p = box.text_frame.add_paragraph()
-        _set_run(p, value, 16, INK, True)
-        p = box.text_frame.add_paragraph()
-        _set_run(p, delta, 14, GREEN, True)
-    note = slide.shapes.add_textbox(Inches(0.35), Inches(2.80), Inches(12.6), Inches(4.15))
-    note.text_frame.word_wrap = True
-    vol_tb = (vol_dec - vol_oct) / 1000
-    observations = [
-        f"DL user throughput increased from {tp_oct:.2f} Mbps to {tp_dec:.2f} Mbps, up {tp_dec - tp_oct:.2f} Mbps ({(tp_dec / tp_oct - 1) * 100:.0f}%).",
-        f"Data volume increased from {vol_oct:,.0f} GB/day to {vol_dec:,.0f} GB/day, up {vol_tb:.2f} TB/day ({(vol_dec / vol_oct - 1) * 100:.0f}%).",
-        f"{int((cells.tp_1 > cells.tp_0).sum())} of {len(cells)} cells on the solved sites improved. {int(((cells.tp_0 < 7) & (cells.tp_1 >= 7)).sum())} cells that started below 7 Mbps are now at or above 7 Mbps.",
-    ]
-    _set_run(note.text_frame.paragraphs[0], "Observations", 15, NAVY, True)
-    note.text_frame.paragraphs[0].space_after = Pt(6)
-    for line in observations:
-        p = note.text_frame.add_paragraph()
-        p.level = 0
-        p.space_after = Pt(5)
-        _set_run(p, f"•  {line}", 13, INK, False)
-    _footer(slide, 1, pages)
-
     improved = int((cells.tp_1 > cells.tp_0).sum())
     low = cells[cells.tp_0 < 7]
     reached = int((low.tp_1 >= 7).sum())
     slide = prs.slides.add_slide(blank)
-    _header(slide, prs, "Cell throughput — solved sites", f"{len(cells)} cells  ·  starting throughput from low to high")
+    _header(slide, prs, "Combined summary — solved sites", f"{len(solved)} sites  ·  {len(cells)} cells")
     tiles = [
-        ("Cells on the 56 sites", str(len(cells)), "All cells, lowest starting throughput first"),
-        ("Cells improved", str(improved), f"{improved / len(cells) * 100:.0f}% of these cells"),
-        ("Below 7, now at or above 7", str(reached), f"{len(low)} cells started below 7 Mbps"),
+        ("DL user throughput", f"{tp_oct:.2f} → {tp_dec:.2f} Mbps", f"Up {tp_dec - tp_oct:.2f} Mbps  ({(tp_dec / tp_oct - 1) * 100:.0f}%)"),
+        ("Data volume", f"{vol_oct:,.0f} → {vol_dec:,.0f} GB/day", f"Up {vol_dec - vol_oct:,.0f} GB  ({(vol_dec / vol_oct - 1) * 100:.0f}%)"),
+        ("Cells improved", f"{improved} of {len(cells)}", f"{reached} cells moved from below 7 to 7 Mbps or higher"),
     ]
     for i, (label, value, delta) in enumerate(tiles):
         left = Inches(0.28 + i * 4.30)
-        card = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, left, Inches(1.05), Inches(4.10), Inches(1.45))
+        card = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, left, Inches(0.98), Inches(4.10), Inches(1.28))
         card.fill.solid()
         card.fill.fore_color.rgb = RGBColor(0xF8, 0xFA, 0xFC)
         card.line.color.rgb = RGBColor(0xCB, 0xD5, 0xE1)
-        box = slide.shapes.add_textbox(left + Inches(0.16), Inches(1.12), Inches(3.78), Inches(1.28))
+        box = slide.shapes.add_textbox(left + Inches(0.14), Inches(1.02), Inches(3.82), Inches(1.18))
         box.text_frame.word_wrap = True
-        _set_run(box.text_frame.paragraphs[0], label, 13, NAVY, True)
+        _set_run(box.text_frame.paragraphs[0], label, 12, NAVY, True)
         p = box.text_frame.add_paragraph()
-        _set_run(p, value, 18, INK, True)
+        _set_run(p, value, 15, INK, True)
         p = box.text_frame.add_paragraph()
-        _set_run(p, delta, 13, GREEN, True)
+        _set_run(p, delta, 11, GREEN, True)
+    vol_tb = (vol_dec - vol_oct) / 1000
+    note = slide.shapes.add_textbox(Inches(0.35), Inches(2.36), Inches(12.6), Inches(1.15))
+    note.text_frame.word_wrap = True
+    observations = [
+        f"DL user throughput increased from {tp_oct:.2f} Mbps to {tp_dec:.2f} Mbps, up {tp_dec - tp_oct:.2f} Mbps ({(tp_dec / tp_oct - 1) * 100:.0f}%).",
+        f"Data volume increased from {vol_oct:,.0f} GB/day to {vol_dec:,.0f} GB/day, up {vol_tb:.2f} TB/day ({(vol_dec / vol_oct - 1) * 100:.0f}%).",
+        f"{improved} of {len(cells)} cells improved. Cell trends start from the lowest throughput, one site at a time.",
+    ]
+    _set_run(note.text_frame.paragraphs[0], "Observations", 14, NAVY, True)
+    for line in observations:
+        p = note.text_frame.add_paragraph()
+        p.space_after = Pt(2)
+        _set_run(p, f"•  {line}", 12, INK, False)
     bands = [
         ("< 1", cells.tp_0 < 1),
         ("1 to < 3", (cells.tp_0 >= 1) & (cells.tp_0 < 3)),
@@ -571,7 +609,6 @@ def build():
         ("> 15", cells.tp_0 > 15),
     ]
     band_rows = []
-    band_hi = []
     for label, mask in bands:
         part = cells[mask]
         band_rows.append(
@@ -582,63 +619,21 @@ def build():
                 f"{(part.tp_1 > part.tp_0).mean() * 100:.0f}%" if len(part) else "—",
             )
         )
-        band_hi.append(False)
     _add_table(
         slide,
         ("Starting TP, Mbps", "Cells", "Improved", "Improved %"),
-        (2.4, 1.6, 1.8, 2.0),
+        (2.6, 1.8, 1.8, 2.0),
         band_rows,
-        Inches(0.35),
-        Inches(2.70),
-        Inches(4.15),
-        band_hi,
+        Inches(2.55),
+        Inches(3.55),
+        Inches(3.35),
     )
-    note = slide.shapes.add_textbox(Inches(8.6), Inches(2.80), Inches(4.3), Inches(3.8))
-    note.text_frame.word_wrap = True
-    _set_run(note.text_frame.paragraphs[0], "How to read this", 14, NAVY, True)
-    for line in (
-        "Cells are taken from the 56 solved sites.",
-        "The check starts from the lowest throughput and covers every range.",
-        "Improved means the latest throughput is higher than the starting throughput.",
-        "The next slides list every cell, lowest starting throughput first.",
-    ):
-        p = note.text_frame.add_paragraph()
-        p.space_after = Pt(6)
-        _set_run(p, f"•  {line}", 13, INK, False)
-    _footer(slide, 2, pages)
-
-    cell_headers = ("#", "Site", "Cell", "TP start", "TP now", "Change", "Volume start", "Volume now", "Improved")
-    cell_widths = (0.55, 1.35, 1.85, 1.20, 1.15, 1.15, 1.45, 1.40, 1.20)
-    cell_chunks = [cells.iloc[i : i + 16] for i in range(0, len(cells), 16)]
-    for chunk_i, chunk in enumerate(cell_chunks):
-        slide = prs.slides.add_slide(blank)
-        _header(slide, prs, "Cell KPI — solved sites", "Lowest starting throughput first")
-        rows = []
-        marks = []
-        start_no = chunk_i * 16 + 1
-        for row_i, item in enumerate(chunk.itertuples(index=False)):
-            gain = item.tp_1 - item.tp_0
-            rows.append(
-                (
-                    str(start_no + row_i),
-                    item.site,
-                    item.cell,
-                    f"{item.tp_0:.3f}",
-                    f"{item.tp_1:.2f}",
-                    f"{gain:+.2f}",
-                    f"{item.vol_0:.1f}",
-                    f"{item.vol_1:.1f}",
-                    "Yes" if item.tp_1 > item.tp_0 else "No",
-                )
-            )
-            marks.append(item.tp_1 > item.tp_0)
-        _add_table(slide, cell_headers, cell_widths, rows, Inches(0.28), Inches(1.05), Inches(5.85), marks)
-        _footer(slide, 3 + chunk_i, pages)
+    _footer(slide, 1, pages)
 
     slide = prs.slides.add_slide(blank)
     _header(slide, prs, "Combined chart — solved sites", "Orange is 30 Oct–1 Nov. Green is 20–26 Dec. Throughput is on its own axis.")
     slide.shapes.add_picture(str(combined_png), Inches(0.25), Inches(0.98), Inches(12.8), Inches(5.95))
-    chart_page = 3 + cell_pages
+    chart_page = 2
     _footer(slide, chart_page, pages)
 
     slide = prs.slides.add_slide(blank)
@@ -727,12 +722,44 @@ def build():
                 _set_run(cell.text_frame.paragraphs[0], text, 10, INK, col == 1)
         _footer(slide, chart_page + 3 + chunk_i, pages)
 
-    for offset, item in enumerate(solved.itertuples(index=False), start=1):
+    trend_page = chart_page + 2 + list_pages
+    daily_by = {(site, cell): part.sort_values("day") for (site, cell), part in daily.groupby(["site", "cell"])}
+    solved_by = {item.site: item for item in solved.itertuples(index=False)}
+    page = trend_page
+    for site_i, site in enumerate(site_order, start=1):
+        item = solved_by[site]
         png = CHARTS / f"{item.site}.png"
         step = None if item.step is None or pd.isna(item.step) else pd.Timestamp(item.step)
         _chart(png, feg_by[item.site], oss_by[item.site], item.site, item.rx0, step)
-        page = chart_page + 2 + list_pages + offset
-        _add_site_slide(prs, blank, item, offset, len(solved), png, page, pages, bool(item.clear))
+        page += 1
+        _add_site_slide(prs, blank, item, site_i, len(site_order), png, page, pages, bool(item.clear))
+        site_cells = improved_cells[improved_cells.site == site].sort_values(["tp_0", "cell"])
+        for cell_i, cell in enumerate(site_cells.itertuples(index=False), start=1):
+            series = daily_by.get((cell.site, cell.cell))
+            if series is None or series.empty:
+                continue
+            cell_png = CHARTS / f"cell_{cell.site}_{cell.cell}.png"
+            _cell_chart(cell_png, series, cell.site, cell.cell)
+            slide = prs.slides.add_slide(blank)
+            _header(
+                slide,
+                prs,
+                f"Cell trend: {cell.site}  ·  {cell.cell}",
+                f"{cell.site}  ·  cell {cell_i} of {len(site_cells)}  ·  lowest throughput first",
+            )
+            slide.shapes.add_picture(str(cell_png), Inches(0.28), Inches(0.98), Inches(12.7), Inches(4.55))
+            notes = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Inches(0.28), Inches(5.65), Inches(12.75), Inches(1.35))
+            notes.fill.solid()
+            notes.fill.fore_color.rgb = RGBColor(0xF7, 0xF9, 0xFB)
+            notes.line.color.rgb = RGBColor(0xD0, 0xD7, 0xE2)
+            tf = notes.text_frame
+            tf.word_wrap = True
+            _set_run(tf.paragraphs[0], f"Throughput up {cell.tp_1 - cell.tp_0:.2f} Mbps.  {cell.tp_0:.2f} → {cell.tp_1:.2f} Mbps.", 14, NAVY, True)
+            p = tf.add_paragraph()
+            vol_word = "up" if cell.vol_1 > cell.vol_0 else "down" if cell.vol_1 < cell.vol_0 else "held"
+            _set_run(p, f"Data volume {vol_word}.  {cell.vol_0:.1f} → {cell.vol_1:.1f} GB.", 13, INK, False)
+            page += 1
+            _footer(slide, page, pages)
 
     slide = prs.slides.add_slide(blank)
     _header(slide, prs, "Annex — rules", "Solved-site check")
@@ -745,7 +772,7 @@ def build():
         "OSS: latest-week DL user throughput at least 1 Mbps and 10% above the baseline, at least 0.3 Mbps above September, and volume not down by more than 5%.",
         "Combined throughput uses the sum of Num divided by the sum of Denom across the solved sites.",
         "Orange marks 30 Oct–1 Nov. Green marks 20–26 Dec. The blue dotted line marks the date TX stayed up.",
-        "Cell slides list every cell on the solved sites, from the lowest starting throughput upward. L900 cells are dropped. Cell throughput is Num divided by Denom.",
+        "Cell trend slides show cells whose throughput improved, lowest starting throughput first, one site at a time. L900 cells are dropped. Cell throughput is Num divided by Denom.",
     ]
     box = slide.shapes.add_textbox(Inches(0.40), Inches(1.15), Inches(12.5), Inches(5.6))
     box.text_frame.word_wrap = True
