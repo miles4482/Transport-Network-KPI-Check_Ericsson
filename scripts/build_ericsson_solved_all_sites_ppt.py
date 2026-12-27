@@ -613,7 +613,7 @@ def build():
                     str(start_no + row_i),
                     item.site,
                     item.cell,
-                    f"{item.tp_0:.2f}",
+                    f"{item.tp_0:.3f}",
                     f"{item.tp_1:.2f}",
                     f"{gain:+.2f}",
                     f"{item.vol_0:.1f}",
