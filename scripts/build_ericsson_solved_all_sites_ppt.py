@@ -32,7 +32,7 @@ FEG = Path("/tmp/eric_feg_site_daily.pkl")
 OSS = Path("/tmp/eric_oss_all_daily.pkl")
 BOOK = ROOT / "FEGE_Choked_Flat_Sites_Ericsson_v42.xlsx"
 CHARTS = Path("/tmp/eric_solved_all_charts")
-OUT = ROOT / "Solved_Sites_Ericsson_LongTrend_v4.pptx"
+OUT = ROOT / "Solved_Sites_Ericsson_LongTrend_v5.pptx"
 
 PRE_START = pd.Timestamp("2026-10-30")
 PRE_END = pd.Timestamp("2026-11-01")
@@ -339,9 +339,8 @@ def _clear_step(item, feg: pd.DataFrame, oss: pd.DataFrame) -> bool:
 def _add_site_slide(prs, blank, item, offset, total, png, page, pages, clear: bool):
     step = None if item.step is None or pd.isna(item.step) else pd.Timestamp(item.step)
     where = f"{item.category}  ·  {item.severity}" if item.issue else "Not on the 30 Oct–1 Nov issue list"
-    kind = "Clear step" if clear else "Solved"
     slide = prs.slides.add_slide(blank)
-    _header(slide, prs, f"{kind}: {item.site}", f"{where}    ·    {offset} of {total}")
+    _header(slide, prs, f"Solved: {item.site}", f"{where}    ·    {offset} of {total}")
     slide.shapes.add_picture(str(png), Inches(0.18), Inches(0.96), Inches(12.95), Inches(4.15))
     notes = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Inches(0.22), Inches(5.20), Inches(12.9), Inches(1.85))
     notes.fill.solid()
@@ -390,7 +389,6 @@ def build():
         ["clear", "issue", "tp_gain", "site"],
         ascending=[False, False, False, True],
     )
-    clear_n = int(solved["clear"].sum())
     list_pages = (len(solved) + 16) // 17
     pages = 4 + list_pages + len(solved)
     prs = Presentation()
@@ -413,12 +411,6 @@ def build():
     tp_sep = float(tp_sep_part.n.sum() / tp_sep_part.d.sum())
     vol_up = int((solved.vol1 > solved.vol0).sum())
     vol_held = int((solved.vol1 <= solved.vol0).sum())
-
-    for offset, item in enumerate(solved.loc[solved["clear"]].itertuples(index=False), start=1):
-        png = CHARTS / f"{item.site}.png"
-        step = None if item.step is None or pd.isna(item.step) else pd.Timestamp(item.step)
-        _chart(png, feg_by[item.site], oss_by[item.site], item.site, item.rx0, step)
-        _add_site_slide(prs, blank, item, offset, len(solved), png, offset, pages, True)
 
     slide = prs.slides.add_slide(blank)
     _header(slide, prs, "Combined summary — solved sites", f"{len(solved)} sites  ·  30 Oct–1 Nov versus 20–26 Dec  ·  daily FEG and OSS")
@@ -455,12 +447,12 @@ def build():
         p = note.text_frame.paragraphs[0] if i == 0 else note.text_frame.add_paragraph()
         p.space_after = Pt(5)
         _set_run(p, line, 15 if i == 0 else 13, NAVY if i == 0 else INK, i == 0)
-    _footer(slide, clear_n + 1, pages, "Combined throughput uses the sum of Num divided by the sum of Denom across the solved sites. L900 is dropped.")
+    _footer(slide, 1, pages, "Combined throughput uses the sum of Num divided by the sum of Denom across the solved sites. L900 is dropped.")
 
     slide = prs.slides.add_slide(blank)
     _header(slide, prs, "Combined chart — solved sites", "Orange is 30 Oct–1 Nov. Green is 20–26 Dec. Throughput is on its own axis.")
     slide.shapes.add_picture(str(combined_png), Inches(0.25), Inches(0.98), Inches(12.8), Inches(5.95))
-    _footer(slide, clear_n + 2, pages, "FEG and volume are the daily sum across the solved sites. Throughput is the combined daily Num / Denom.")
+    _footer(slide, 2, pages, "FEG and volume are the daily sum across the solved sites. Throughput is the combined daily Num / Denom.")
 
     slide = prs.slides.add_slide(blank)
     _header(slide, prs, "Solved sites — daily FEG and OSS long trend", "Ericsson  ·  1 Sep 2026 – 26 Dec 2026  ·  latest check 20–26 Dec")
@@ -501,7 +493,7 @@ def build():
         p = note.text_frame.paragraphs[0] if i == 0 else note.text_frame.add_paragraph()
         p.space_after = Pt(6)
         _set_run(p, line, 12, NAVY if i == 0 else INK, i == 0)
-    _footer(slide, clear_n + 3, pages, "Daily FEG and OSS through 26 Dec 2026. Files uploaded 27 Dec 2026. Every site with both files is checked.")
+    _footer(slide, 3, pages, "Daily FEG and OSS through 26 Dec 2026. Files uploaded 27 Dec 2026. Every site with both files is checked.")
 
     earlier = _earlier_solved()
     still = sorted(set(solved.site) & earlier)
@@ -523,7 +515,7 @@ def build():
         p = box.text_frame.paragraphs[0] if i == 0 else box.text_frame.add_paragraph()
         p.space_after = Pt(8)
         _set_run(p, line, 14, NAVY if i < 2 else INK, i < 2)
-    _footer(slide, clear_n + 4, pages, "The 3–9 Dec list is the previous solved check. The current list uses 20–26 Dec.")
+    _footer(slide, 4, pages, "The 3–9 Dec list is the previous solved check. The current list uses 20–26 Dec.")
 
     headers = ("#", "Site", "Oct list", "FEG Oct", "FEG now", "DL TP Sep", "DL TP Oct", "DL TP now", "Volume now", "Step")
     widths = (0.42, 1.20, 2.15, 1.05, 1.05, 1.15, 1.15, 1.15, 1.25, 1.00)
@@ -562,15 +554,14 @@ def build():
                 cell.vertical_anchor = MSO_ANCHOR.MIDDLE
                 cell.text_frame.paragraphs[0].alignment = PP_ALIGN.CENTER
                 _set_run(cell.text_frame.paragraphs[0], text, 10, INK, col == 1)
-        _footer(slide, clear_n + 4 + chunk_i + 1, pages, "FEG is Mbps. DL user throughput is Mbps. Data volume is GB per day. The first rows are the clear TX and throughput steps.")
+        _footer(slide, 4 + chunk_i + 1, pages, "FEG is Mbps. DL user throughput is Mbps. Data volume is GB per day. Trend slides start with the clear TX and throughput steps.")
 
-    rest = solved.loc[~solved["clear"]]
-    for offset, item in enumerate(rest.itertuples(index=False), start=clear_n + 1):
+    for offset, item in enumerate(solved.itertuples(index=False), start=1):
         png = CHARTS / f"{item.site}.png"
         step = None if item.step is None or pd.isna(item.step) else pd.Timestamp(item.step)
         _chart(png, feg_by[item.site], oss_by[item.site], item.site, item.rx0, step)
-        page = clear_n + 4 + list_pages + (offset - clear_n)
-        _add_site_slide(prs, blank, item, offset, len(solved), png, page, pages, False)
+        page = 4 + list_pages + offset
+        _add_site_slide(prs, blank, item, offset, len(solved), png, page, pages, bool(item.clear))
 
     prs.save(OUT)
     print(f"wrote {OUT} slides {pages} solved {len(solved)}")
