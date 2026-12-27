@@ -32,7 +32,7 @@ FEG = Path("/tmp/eric_feg_site_daily.pkl")
 OSS = Path("/tmp/eric_oss_all_daily.pkl")
 BOOK = ROOT / "FEGE_Choked_Flat_Sites_Ericsson_v42.xlsx"
 CHARTS = Path("/tmp/eric_solved_all_charts")
-OUT = ROOT / "Solved_Sites_Ericsson_LongTrend_v5.pptx"
+OUT = ROOT / "Solved_Sites_Ericsson_LongTrend_v6.pptx"
 
 PRE_START = pd.Timestamp("2026-10-30")
 PRE_END = pd.Timestamp("2026-11-01")
@@ -224,6 +224,26 @@ def _window_line(axis, days, values, start, end, color):
     axis.plot(days[mask], values[mask], color=color, lw=3.0, zorder=4)
 
 
+STEP_COLOR = "#1D4ED8"
+
+
+def _step_mark(axis, step):
+    if step is None or pd.isna(step):
+        return
+    axis.axvline(pd.Timestamp(step), color=STEP_COLOR, lw=1.5, ls=":", zorder=5)
+
+
+def _volume_scale(axis, values):
+    series = pd.to_numeric(pd.Series(values), errors="coerce").dropna()
+    series = series[series > 0]
+    if series.empty:
+        return
+    low = float(series.min())
+    high = float(series.max())
+    span = max(high - low, high * 0.04)
+    axis.set_ylim(max(0.0, low - span * 0.18), high + span * 0.12)
+
+
 def _chart(path, feg, oss, site, base, step):
     fig = plt.figure(figsize=(12.6, 4.15), facecolor="white")
     grid = fig.add_gridspec(2, 2, width_ratios=[1.15, 1], hspace=0.38, wspace=0.28)
@@ -237,8 +257,7 @@ def _chart(path, feg, oss, site, base, step):
     _window_line(ax_feg, days, values, PRE_START, PRE_END, OCT_COLOR)
     _window_line(ax_feg, days, values, LATE_START, LATE_END, DEC_COLOR)
     ax_feg.axhline(base, color="#64748B", lw=1.0, ls="--", zorder=2)
-    if step is not None and not pd.isna(step):
-        ax_feg.axvline(pd.Timestamp(step), color="#111827", lw=1.1, zorder=2)
+    _step_mark(ax_feg, step)
     ax_feg.set_title(f"{site}   ·   FEG Max DL   ·   TX bandwidth", loc="left", fontsize=11, color="#0B2545", fontweight="bold")
     ax_feg.set_ylabel("Mbps", fontsize=9, color="#0B2545")
     _bands(ax_feg)
@@ -256,8 +275,10 @@ def _chart(path, feg, oss, site, base, step):
     ax_vol.bar(oss_days, oss["vol"], color=bar_colors, width=0.85, zorder=3)
     ax_vol.set_title("Data volume", loc="left", fontsize=11, color="#0B2545", fontweight="bold")
     ax_vol.set_ylabel("GB", fontsize=9, color="#0B2545")
+    _step_mark(ax_vol, step)
     _bands(ax_vol)
     _style_axis(ax_vol)
+    _volume_scale(ax_vol, oss["vol"])
     ax_vol.tick_params(labelbottom=False)
 
     tp = oss["tp"]
@@ -266,6 +287,7 @@ def _chart(path, feg, oss, site, base, step):
     _window_line(ax_tp, oss_days, tp, LATE_START, LATE_END, DEC_COLOR)
     ax_tp.set_title("DL user throughput", loc="left", fontsize=11, color="#9F1239", fontweight="bold")
     ax_tp.set_ylabel("Mbps", fontsize=9, color="#9F1239")
+    _step_mark(ax_tp, step)
     _bands(ax_tp)
     _style_axis(ax_tp)
 
@@ -300,6 +322,7 @@ def _combined_chart(path, feg_day, oss_day):
     axes[1].bar(oss_days, oss_day["vol"], color=bar_colors, width=0.85, zorder=3)
     axes[1].set_title("Combined data volume", loc="left", fontsize=12, color="#0B2545", fontweight="bold")
     axes[1].set_ylabel("GB", fontsize=9)
+    _volume_scale(axes[1], oss_day["vol"])
 
     axes[2].plot(oss_days, oss_day["tp"], color=TP_COLOR, lw=2.3, zorder=3)
     _window_line(axes[2], oss_days, oss_day["tp"], PRE_START, PRE_END, OCT_COLOR)
@@ -348,7 +371,7 @@ def _add_site_slide(prs, blank, item, offset, total, png, page, pages, clear: bo
     notes.line.color.rgb = RGBColor(0xD0, 0xD7, 0xE2)
     tf = notes.text_frame
     tf.word_wrap = True
-    step_text = "No sustained FEG step found." if step is None else f"Black line: FEG stayed up from {step:%d %b}."
+    step_text = "No sustained FEG step found." if step is None else f"Dotted line: FEG stayed up from {step:%d %b}."
     tp_delta = item.tp1 - item.tp0
     vol_delta = item.vol1 - item.vol0
     vol_word = "up" if vol_delta > 0 else "held"
