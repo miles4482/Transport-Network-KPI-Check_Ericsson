@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Solved Ericsson sites on the daily FEG and OSS long trend through 26 Dec 2026.
+"""Solved Ericsson sites on the daily FEG and OSS long trend through 23 Dec 2026.
 
 Every site with both FEG and OSS is checked. A site is solved only when
-both trends agree on 20–26 Dec versus 30 Oct–1 Nov:
+both trends agree on 19–23 Dec versus 28 Oct–1 Nov. 24–26 Dec are excluded:
 FEG daily Max DL sum median up by 15 Mbps and 15%, and every December day
 at least 10 Mbps above the October median; DL user throughput up by 1 Mbps
 and 10%, and at least 0.3 Mbps above September; volume not down by more
@@ -32,15 +32,16 @@ FEG = Path("/tmp/eric_feg_site_daily.pkl")
 OSS = Path("/tmp/eric_oss_all_daily.pkl")
 BOOK = ROOT / "FEGE_Choked_Flat_Sites_Ericsson_v42.xlsx"
 CHARTS = Path("/tmp/eric_solved_all_charts")
-OUT = ROOT / "Solved_Sites_Ericsson_LongTrend_v11.pptx"
+OUT = ROOT / "Solved_Sites_Ericsson_LongTrend_v12.pptx"
 OSS_RAW = Path("/tmp/eric_raw/oss")
-CELL_CACHE = Path("/tmp/eric_solved_cells_all_26dec.pkl")
-CELL_DAILY = Path("/tmp/eric_solved_cells_daily_26dec.pkl")
+CELL_CACHE = Path("/tmp/eric_solved_cells_all_23dec.pkl")
+CELL_DAILY = Path("/tmp/eric_solved_cells_daily_23dec.pkl")
 
-PRE_START = pd.Timestamp("2026-10-30")
+PRE_START = pd.Timestamp("2026-10-28")
 PRE_END = pd.Timestamp("2026-11-01")
-LATE_START = pd.Timestamp("2026-12-20")
-LATE_END = pd.Timestamp("2026-12-26")
+LATE_START = pd.Timestamp("2026-12-19")
+LATE_END = pd.Timestamp("2026-12-23")
+TREND_END = pd.Timestamp("2026-12-23")
 EARLIER_START = pd.Timestamp("2026-12-03")
 EARLIER_END = pd.Timestamp("2026-12-09")
 SEP_START = pd.Timestamp("2026-09-01")
@@ -98,6 +99,8 @@ def score():
     oss = pd.read_pickle(OSS)
     feg["day"] = pd.to_datetime(feg["day"])
     oss["day"] = pd.to_datetime(oss["day"])
+    feg = feg[feg.day <= TREND_END]
+    oss = oss[oss.day <= TREND_END]
     issue = _issue_sites()
     sites = sorted(set(feg["Site Name"]) & set(oss["Site Name"]))
     feg_pre = feg[(feg.day >= PRE_START) & (feg.day <= PRE_END)].groupby("Site Name").dl.agg(["median", "count"])
@@ -122,14 +125,14 @@ def score():
         vol1 = float(oss_late.loc[site, "vol"])
         tpsep = float(oss_sep.loc[site]) if site in oss_sep.index else float("nan")
         tx = (
-            int(feg_late.loc[site, "count"]) >= 5
-            and int(feg_pre.loc[site, "count"]) >= 2
+            int(feg_late.loc[site, "count"]) >= 4
+            and int(feg_pre.loc[site, "count"]) >= 4
             and (rx1 - rx0) >= 15
             and rx1 >= rx0 * 1.15
             and rxmin >= rx0 + 10
         )
         oss_ok = (
-            int(oss_late.loc[site, "n"]) >= 5
+            int(oss_late.loc[site, "n"]) >= 4
             and (tp1 - tp0) >= 1
             and tp1 >= tp0 * 1.10
             and np.isfinite(tpsep)
@@ -328,6 +331,8 @@ def _combined_series(solved_sites):
     oss = pd.read_pickle(OSS)
     feg["day"] = pd.to_datetime(feg["day"])
     oss["day"] = pd.to_datetime(oss["day"])
+    feg = feg[feg.day <= TREND_END]
+    oss = oss[oss.day <= TREND_END]
     feg = feg[feg["Site Name"].isin(solved_sites)]
     oss = oss[oss["Site Name"].isin(solved_sites)]
     feg_day = feg.groupby("day", as_index=False).dl.sum()
@@ -376,8 +381,8 @@ def _clear_step(item, feg: pd.DataFrame, oss: pd.DataFrame) -> bool:
     feg_series = feg.set_index("day")["dl"].sort_index()
     oss_series = oss.set_index("day")["tp"].sort_index()
     pre = feg_series.loc["2026-09-01" : step - pd.Timedelta(days=1)]
-    post = feg_series.loc[step:"2026-12-26"]
-    post_tp = oss_series.loc[step:"2026-12-26"].dropna()
+    post = feg_series.loc[step:TREND_END]
+    post_tp = oss_series.loc[step:TREND_END].dropna()
     if pre.empty or post.empty or post_tp.empty or float(pre.median()) <= 0:
         return False
     spread = float((pre.quantile(0.9) - pre.quantile(0.1)) / pre.median())
@@ -405,7 +410,7 @@ def _add_site_slide(prs, blank, item, offset, total, png, page, pages, clear: bo
     vol_word = "up" if vol_delta > 0 else "held"
     sentences = [
         f"Throughput up {tp_delta:.2f} Mbps. Data volume {vol_word} {abs(vol_delta):.0f} GB.",
-        f"Daily FEG median {item.rx0:.0f} → {item.rx1:.0f} Mbps. Latest-week minimum {item.rxmin:.0f} Mbps. {step_text}",
+        f"Daily FEG median {item.rx0:.0f} → {item.rx1:.0f} Mbps. Latest-window minimum {item.rxmin:.0f} Mbps. {step_text}",
         f"DL user throughput {item.tp0:.2f} → {item.tp1:.2f} Mbps ({(item.tp1 / item.tp0 - 1) * 100:.0f}%).",
         f"Data volume {item.vol0:.0f} → {item.vol1:.0f} GB ({(item.vol1 / item.vol0 - 1) * 100:.0f}%).",
     ]
@@ -437,6 +442,7 @@ def _cell_daily(sites: set[str]) -> pd.DataFrame:
     raw = pd.concat(frames, ignore_index=True)
     raw = raw[~raw["EUtranCell Id"].astype(str).str[7:10].eq("L09")].copy()
     raw["day"] = pd.to_datetime(raw["Date"].astype(str) + "-2026", format="%d-%b-%Y")
+    raw = raw[raw.day <= TREND_END]
     raw["tp"] = raw["Average User Throughput in DownLink (Mbps)_Num"] / raw["Average User Throughput in DownLink (Mbps)_Denom"]
     daily = raw.rename(columns={"Site Name": "site", "EUtranCell Id": "cell", "Total Traffic (GB)": "vol"})
     daily = daily[["site", "cell", "day", "vol", "tp"]]
@@ -464,6 +470,7 @@ def _solved_cells(sites: set[str]) -> pd.DataFrame:
         frames.append(part)
     raw = pd.concat(frames, ignore_index=True)
     raw["day"] = pd.to_datetime(raw["Date"].astype(str) + "-2026", format="%d-%b-%Y")
+    raw = raw[raw.day <= TREND_END]
     raw = raw[~raw["EUtranCell Id"].astype(str).str[7:10].eq("L09")]
     raw = raw.rename(
         columns={
@@ -631,13 +638,13 @@ def build():
     _footer(slide, 1, pages)
 
     slide = prs.slides.add_slide(blank)
-    _header(slide, prs, "Combined chart — solved sites", "Orange is 30 Oct–1 Nov. Green is 20–26 Dec. Throughput is on its own axis.")
+    _header(slide, prs, "Combined chart — solved sites", "Orange is 28 Oct–1 Nov. Green is 19–23 Dec. Trend ends 23 Dec. Throughput is on its own axis.")
     slide.shapes.add_picture(str(combined_png), Inches(0.25), Inches(0.98), Inches(12.8), Inches(5.95))
     chart_page = 2
     _footer(slide, chart_page, pages)
 
     slide = prs.slides.add_slide(blank)
-    _header(slide, prs, "Solved sites — daily FEG and OSS long trend", "Ericsson  ·  1 Sep 2026 – 26 Dec 2026  ·  latest check 20–26 Dec")
+    _header(slide, prs, "Solved sites — daily FEG and OSS long trend", "Ericsson  ·  1 Sep 2026 – 23 Dec 2026  ·  pre 28 Oct–1 Nov  ·  post 19–23 Dec")
     counts = [
         ("Sites checked", str(len(table))),
         ("Issue sites on the earlier report", str(issue_n)),
@@ -668,9 +675,9 @@ def build():
     lost = sorted(earlier - set(solved.site))
     added = sorted(set(solved.site) - earlier)
     slide = prs.slides.add_slide(blank)
-    _header(slide, prs, "Change since the 3–9 Dec check", "Same solved rules. Latest week is now 20–26 Dec.")
+    _header(slide, prs, "Change since the 3–9 Dec check", "Same solved rules. Latest window is now 19–23 Dec.")
     change_lines = [
-        f"Solved on 3–9 Dec: {len(earlier)} sites. Solved on 20–26 Dec: {len(solved)} sites.",
+        f"Solved on 3–9 Dec: {len(earlier)} sites. Solved on 19–23 Dec: {len(solved)} sites.",
         f"Still solved: {len(still)}. Newly solved: {len(added)}. No longer solved: {len(lost)}.",
         "Still solved: " + ", ".join(still) + ".",
         "Newly solved: " + ", ".join(added) + ".",
@@ -767,11 +774,11 @@ def build():
         "A site is solved only when the TX trend and the OSS trend both stay improved.",
         "TX is the daily sum of Max DL Capacity Usage across the ERBS of the site. UL is not used.",
         "OSS is the site rollup. L900 cells are dropped. DL user throughput is the sum of Num divided by the sum of Denom.",
-        "Baseline is 30 Oct–1 Nov. Latest week is 20–26 Dec. A latest-week day counts only when TX is above 0 and OSS throughput is present.",
+        "Baseline is 28 Oct–1 Nov. Latest window is 19–23 Dec. Trend stops on 23 Dec. 24–26 Dec are excluded. A latest-window day counts only when TX is above 0 and OSS throughput is present.",
         "TX: latest-week median at least 15 Mbps and 15% above the baseline, and every counted day at least 10 Mbps above the baseline median.",
         "OSS: latest-week DL user throughput at least 1 Mbps and 10% above the baseline, at least 0.3 Mbps above September, and volume not down by more than 5%.",
         "Combined throughput uses the sum of Num divided by the sum of Denom across the solved sites.",
-        "Orange marks 30 Oct–1 Nov. Green marks 20–26 Dec. The blue dotted line marks the date TX stayed up.",
+        "Orange marks 28 Oct–1 Nov. Green marks 19–23 Dec. The blue dotted line marks the date TX stayed up.",
         "Cell trend slides show cells whose throughput improved, lowest starting throughput first, one site at a time. L900 cells are dropped. Cell throughput is Num divided by Denom.",
     ]
     box = slide.shapes.add_textbox(Inches(0.40), Inches(1.15), Inches(12.5), Inches(5.6))
