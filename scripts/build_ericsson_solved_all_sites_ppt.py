@@ -32,9 +32,9 @@ FEG = Path("/tmp/eric_feg_site_daily.pkl")
 OSS = Path("/tmp/eric_oss_all_daily.pkl")
 BOOK = ROOT / "FEGE_Choked_Flat_Sites_Ericsson_v42.xlsx"
 CHARTS = Path("/tmp/eric_solved_all_charts")
-OUT = ROOT / "Solved_Sites_Ericsson_LongTrend_v9.pptx"
+OUT = ROOT / "Solved_Sites_Ericsson_LongTrend_v10.pptx"
 OSS_RAW = Path("/tmp/eric_raw/oss")
-CELL_CACHE = Path("/tmp/eric_solved_cells_26dec.pkl")
+CELL_CACHE = Path("/tmp/eric_solved_cells_all_26dec.pkl")
 
 PRE_START = pd.Timestamp("2026-10-30")
 PRE_END = pd.Timestamp("2026-11-01")
@@ -426,7 +426,7 @@ def _solved_cells(sites: set[str]) -> pd.DataFrame:
     before = _window(PRE_START, PRE_END)
     now = _window(LATE_START, LATE_END)
     cells = before.merge(now, on=["Site Name", "EUtranCell Id"], suffixes=("_0", "_1"))
-    cells = cells[cells.tp_0 < 7].sort_values(["tp_0", "Site Name", "EUtranCell Id"]).reset_index(drop=True)
+    cells = cells.sort_values(["tp_0", "Site Name", "EUtranCell Id"]).reset_index(drop=True)
     cells = cells.rename(columns={"Site Name": "site", "EUtranCell Id": "cell"})
     cells.to_pickle(CELL_CACHE)
     return cells
@@ -527,7 +527,7 @@ def build():
     observations = [
         f"DL user throughput increased from {tp_oct:.2f} Mbps to {tp_dec:.2f} Mbps, up {tp_dec - tp_oct:.2f} Mbps ({(tp_dec / tp_oct - 1) * 100:.0f}%).",
         f"Data volume increased from {vol_oct:,.0f} GB/day to {vol_dec:,.0f} GB/day, up {vol_tb:.2f} TB/day ({(vol_dec / vol_oct - 1) * 100:.0f}%).",
-        f"{int((cells.tp_1 > cells.tp_0).sum())} of {len(cells)} cells that started below 7 Mbps improved. {int((cells.tp_1 >= 7).sum())} of those cells are now at or above 7 Mbps.",
+        f"{int((cells.tp_1 > cells.tp_0).sum())} of {len(cells)} cells on the solved sites improved. {int(((cells.tp_0 < 7) & (cells.tp_1 >= 7)).sum())} cells that started below 7 Mbps are now at or above 7 Mbps.",
     ]
     _set_run(note.text_frame.paragraphs[0], "Observations", 15, NAVY, True)
     note.text_frame.paragraphs[0].space_after = Pt(6)
@@ -539,13 +539,14 @@ def build():
     _footer(slide, 1, pages)
 
     improved = int((cells.tp_1 > cells.tp_0).sum())
-    reached = int((cells.tp_1 >= 7).sum())
+    low = cells[cells.tp_0 < 7]
+    reached = int((low.tp_1 >= 7).sum())
     slide = prs.slides.add_slide(blank)
-    _header(slide, prs, "Cells below 7 Mbps — solved sites", f"{len(cells)} cells  ·  starting throughput from low to high")
+    _header(slide, prs, "Cell throughput — solved sites", f"{len(cells)} cells  ·  starting throughput from low to high")
     tiles = [
-        ("Cells below 7 Mbps", str(len(cells)), "Starting throughput under 7 Mbps"),
+        ("Cells on the 56 sites", str(len(cells)), "All cells, lowest starting throughput first"),
         ("Cells improved", str(improved), f"{improved / len(cells) * 100:.0f}% of these cells"),
-        ("Now at or above 7 Mbps", str(reached), f"{len(cells) - reached} still below 7 Mbps"),
+        ("Below 7, now at or above 7", str(reached), f"{len(low)} cells started below 7 Mbps"),
     ]
     for i, (label, value, delta) in enumerate(tiles):
         left = Inches(0.28 + i * 4.30)
@@ -560,23 +561,32 @@ def build():
         _set_run(p, value, 18, INK, True)
         p = box.text_frame.add_paragraph()
         _set_run(p, delta, 13, GREEN, True)
+    bands = [
+        ("< 1", cells.tp_0 < 1),
+        ("1 to < 3", (cells.tp_0 >= 1) & (cells.tp_0 < 3)),
+        ("3 to < 5", (cells.tp_0 >= 3) & (cells.tp_0 < 5)),
+        ("5 to < 7", (cells.tp_0 >= 5) & (cells.tp_0 < 7)),
+        ("7 to < 10", (cells.tp_0 >= 7) & (cells.tp_0 < 10)),
+        ("10 to 15", (cells.tp_0 >= 10) & (cells.tp_0 <= 15)),
+        ("> 15", cells.tp_0 > 15),
+    ]
     band_rows = []
     band_hi = []
-    for low in range(0, 7):
-        part = cells[(cells.tp_0 >= low) & (cells.tp_0 < low + 1)]
+    for label, mask in bands:
+        part = cells[mask]
         band_rows.append(
             (
-                f"{low} to <{low + 1}",
+                label,
                 str(len(part)),
                 str(int((part.tp_1 > part.tp_0).sum())),
-                str(int((part.tp_1 >= 7).sum())),
+                f"{(part.tp_1 > part.tp_0).mean() * 100:.0f}%" if len(part) else "—",
             )
         )
         band_hi.append(False)
     _add_table(
         slide,
-        ("Starting TP, Mbps", "Cells", "Improved", "Now ≥ 7 Mbps"),
-        (2.4, 1.6, 1.8, 2.2),
+        ("Starting TP, Mbps", "Cells", "Improved", "Improved %"),
+        (2.4, 1.6, 1.8, 2.0),
         band_rows,
         Inches(0.35),
         Inches(2.70),
@@ -588,9 +598,9 @@ def build():
     _set_run(note.text_frame.paragraphs[0], "How to read this", 14, NAVY, True)
     for line in (
         "Cells are taken from the 56 solved sites.",
-        "The check starts from the lowest throughput and goes up to below 7 Mbps.",
+        "The check starts from the lowest throughput and covers every range.",
         "Improved means the latest throughput is higher than the starting throughput.",
-        "The next slides list every such cell, lowest starting throughput first.",
+        "The next slides list every cell, lowest starting throughput first.",
     ):
         p = note.text_frame.add_paragraph()
         p.space_after = Pt(6)
@@ -602,7 +612,7 @@ def build():
     cell_chunks = [cells.iloc[i : i + 16] for i in range(0, len(cells), 16)]
     for chunk_i, chunk in enumerate(cell_chunks):
         slide = prs.slides.add_slide(blank)
-        _header(slide, prs, "Cell KPI — starting throughput below 7 Mbps", "Lowest starting throughput first")
+        _header(slide, prs, "Cell KPI — solved sites", "Lowest starting throughput first")
         rows = []
         marks = []
         start_no = chunk_i * 16 + 1
@@ -735,7 +745,7 @@ def build():
         "OSS: latest-week DL user throughput at least 1 Mbps and 10% above the baseline, at least 0.3 Mbps above September, and volume not down by more than 5%.",
         "Combined throughput uses the sum of Num divided by the sum of Denom across the solved sites.",
         "Orange marks 30 Oct–1 Nov. Green marks 20–26 Dec. The blue dotted line marks the date TX stayed up.",
-        "Cell slides list cells on the solved sites whose starting DL throughput was below 7 Mbps, from the lowest starting throughput upward. L900 cells are dropped. Cell throughput is Num divided by Denom.",
+        "Cell slides list every cell on the solved sites, from the lowest starting throughput upward. L900 cells are dropped. Cell throughput is Num divided by Denom.",
     ]
     box = slide.shapes.add_textbox(Inches(0.40), Inches(1.15), Inches(12.5), Inches(5.6))
     box.text_frame.word_wrap = True
