@@ -32,7 +32,7 @@ FEG = Path("/tmp/eric_feg_site_daily.pkl")
 OSS = Path("/tmp/eric_oss_all_daily.pkl")
 BOOK = ROOT / "FEGE_Choked_Flat_Sites_Ericsson_v42.xlsx"
 CHARTS = Path("/tmp/eric_solved_all_charts")
-OUT = ROOT / "Solved_Sites_Ericsson_LongTrend_v6.pptx"
+OUT = ROOT / "Solved_Sites_Ericsson_LongTrend_v7.pptx"
 
 PRE_START = pd.Timestamp("2026-10-30")
 PRE_END = pd.Timestamp("2026-11-01")
@@ -458,18 +458,22 @@ def build():
     note = slide.shapes.add_textbox(Inches(0.35), Inches(2.80), Inches(12.6), Inches(4.15))
     note.text_frame.word_wrap = True
     observations = [
-        "Observations",
-        f"Across the {len(solved)} solved sites, DL user throughput rose from {tp_oct:.2f} Mbps to {tp_dec:.2f} Mbps. That is up {tp_dec - tp_oct:.2f} Mbps, or {(tp_dec / tp_oct - 1) * 100:.0f}%. September combined throughput was {tp_sep:.2f} Mbps, so December is also above September.",
-        f"Combined data volume rose from {vol_oct:,.0f} GB/day to {vol_dec:,.0f} GB/day. That is up {vol_dec - vol_oct:,.0f} GB/day, or {(vol_dec / vol_oct - 1) * 100:.0f}%.",
+        f"DL user throughput rose from {tp_oct:.2f} Mbps to {tp_dec:.2f} Mbps, up {tp_dec - tp_oct:.2f} Mbps ({(tp_dec / tp_oct - 1) * 100:.0f}%).",
+        f"September combined throughput was {tp_sep:.2f} Mbps, so December is also above September.",
+        f"Data volume rose from {vol_oct:,.0f} GB/day to {vol_dec:,.0f} GB/day, up {vol_dec - vol_oct:,.0f} GB/day ({(vol_dec / vol_oct - 1) * 100:.0f}%).",
         f"Every solved site has higher DL user throughput. Volume rose on {vol_up} sites and held on {vol_held} sites.",
-        f"The average site throughput rose from {solved.tp0.mean():.2f} Mbps to {solved.tp1.mean():.2f} Mbps. The median site gain is {solved.tp_gain.median():.2f} Mbps.",
+        f"Average site throughput rose from {solved.tp0.mean():.2f} Mbps to {solved.tp1.mean():.2f} Mbps. The median site gain is {solved.tp_gain.median():.2f} Mbps.",
         f"Combined FEG Max DL rose from {feg_oct:,.0f} Mbps to {feg_dec:,.0f} Mbps, up {(feg_dec / feg_oct - 1) * 100:.0f}%. The median site FEG gain is {(solved.rx1 - solved.rx0).median():.0f} Mbps.",
-        "Throughput on this slide is the combined Num divided by the combined Denom, so a high-volume site counts more than a low-volume site. Orange marks 30 Oct–1 Nov. Green marks 20–26 Dec.",
+        "Throughput is the combined Num divided by the combined Denom, so a high-volume site counts more than a low-volume site.",
+        "Orange marks 30 Oct–1 Nov. Green marks 20–26 Dec.",
     ]
-    for i, line in enumerate(observations):
-        p = note.text_frame.paragraphs[0] if i == 0 else note.text_frame.add_paragraph()
+    _set_run(note.text_frame.paragraphs[0], "Observations", 15, NAVY, True)
+    note.text_frame.paragraphs[0].space_after = Pt(6)
+    for line in observations:
+        p = note.text_frame.add_paragraph()
+        p.level = 0
         p.space_after = Pt(5)
-        _set_run(p, line, 15 if i == 0 else 13, NAVY if i == 0 else INK, i == 0)
+        _set_run(p, f"•  {line}", 13, INK, False)
     _footer(slide, 1, pages, "Combined throughput uses the sum of Num divided by the sum of Denom across the solved sites. L900 is dropped.")
 
     slide = prs.slides.add_slide(blank)
