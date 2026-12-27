@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Solved Ericsson sites on the daily FEG and OSS long trend through 9 Dec 2026.
+"""Solved Ericsson sites on the daily FEG and OSS long trend through 26 Dec 2026.
 
 Every site with both FEG and OSS is checked. A site is solved only when
-both trends agree on 3–9 Dec versus 30 Oct–1 Nov:
+both trends agree on 20–26 Dec versus 30 Oct–1 Nov:
 FEG daily Max DL sum median up by 15 Mbps and 15%, and every December day
 at least 10 Mbps above the October median; DL user throughput up by 1 Mbps
 and 10%, and at least 0.3 Mbps above September; volume not down by more
@@ -32,12 +32,14 @@ FEG = Path("/tmp/eric_feg_site_daily.pkl")
 OSS = Path("/tmp/eric_oss_all_daily.pkl")
 BOOK = ROOT / "FEGE_Choked_Flat_Sites_Ericsson_v42.xlsx"
 CHARTS = Path("/tmp/eric_solved_all_charts")
-OUT = ROOT / "Solved_Sites_Ericsson_LongTrend_v2.pptx"
+OUT = ROOT / "Solved_Sites_Ericsson_LongTrend_v3.pptx"
 
 PRE_START = pd.Timestamp("2026-10-30")
 PRE_END = pd.Timestamp("2026-11-01")
-LATE_START = pd.Timestamp("2026-12-03")
-LATE_END = pd.Timestamp("2026-12-09")
+LATE_START = pd.Timestamp("2026-12-20")
+LATE_END = pd.Timestamp("2026-12-26")
+EARLIER_START = pd.Timestamp("2026-12-03")
+EARLIER_END = pd.Timestamp("2026-12-09")
 SEP_START = pd.Timestamp("2026-09-01")
 SEP_END = pd.Timestamp("2026-09-30")
 
@@ -67,13 +69,13 @@ def _step_date(series: pd.Series, base: float):
     if not np.isfinite(base):
         return None
     threshold = base + max(15.0, 0.15 * base)
-    for day in pd.date_range("2026-11-02", "2026-12-03", freq="D"):
+    for day in pd.date_range("2026-11-02", LATE_START, freq="D"):
         value = series.get(day, float("nan"))
         if not np.isfinite(value) or float(value) < threshold:
             continue
         ok = True
         cursor = day
-        while cursor <= pd.Timestamp("2026-12-03"):
+        while cursor <= LATE_START:
             window = series.loc[cursor : cursor + pd.Timedelta(days=6)].dropna()
             if len(window) < 5:
                 ok = False
@@ -96,9 +98,11 @@ def score():
     issue = _issue_sites()
     sites = sorted(set(feg["Site Name"]) & set(oss["Site Name"]))
     feg_pre = feg[(feg.day >= PRE_START) & (feg.day <= PRE_END)].groupby("Site Name").dl.agg(["median", "count"])
-    feg_late = feg[(feg.day >= LATE_START) & (feg.day <= LATE_END)].groupby("Site Name").dl.agg(["median", "min", "count"])
+    feg_late_days = feg[(feg.day >= LATE_START) & (feg.day <= LATE_END) & (feg.dl > 0)]
+    oss_late_days = oss[(oss.day >= LATE_START) & (oss.day <= LATE_END) & oss.tp.notna() & (oss.vol > 0)]
+    feg_late = feg_late_days.groupby("Site Name").dl.agg(["median", "min", "count"])
     oss_pre = oss[(oss.day >= PRE_START) & (oss.day <= PRE_END)].groupby("Site Name").agg(tp=("tp", "mean"), vol=("vol", "mean"))
-    oss_late = oss[(oss.day >= LATE_START) & (oss.day <= LATE_END)].groupby("Site Name").agg(tp=("tp", "mean"), vol=("vol", "mean"), n=("tp", "count"))
+    oss_late = oss_late_days.groupby("Site Name").agg(tp=("tp", "mean"), vol=("vol", "mean"), n=("tp", "count"))
     oss_sep = oss[(oss.day >= SEP_START) & (oss.day <= SEP_END)].groupby("Site Name").tp.mean()
     feg_by = {site: part.sort_values("day") for site, part in feg.groupby("Site Name")}
     oss_by = {site: part.sort_values("day") for site, part in oss.groupby("Site Name")}
@@ -311,14 +315,25 @@ def _combined_chart(path, feg_day, oss_day):
     plt.close(fig)
 
 
+def _earlier_solved() -> set[str]:
+    global LATE_START, LATE_END
+    saved = (LATE_START, LATE_END)
+    LATE_START, LATE_END = EARLIER_START, EARLIER_END
+    try:
+        table, *_ = score()
+    finally:
+        LATE_START, LATE_END = saved
+    return set(table.loc[table["solved"], "site"])
+
+
 def build():
     CHARTS.mkdir(parents=True, exist_ok=True)
     table, feg_by, oss_by, issue_n = score()
     solved = table.loc[table["solved"]].copy()
     solved["tp_gain"] = solved["tp1"] - solved["tp0"]
     solved = solved.sort_values(["issue", "tp_gain", "site"], ascending=[False, False, True])
-    list_pages = 2
-    pages = 3 + list_pages + len(solved)
+    list_pages = (len(solved) + 16) // 17
+    pages = 4 + list_pages + len(solved)
     prs = Presentation()
     prs.slide_width = Inches(13.333)
     prs.slide_height = Inches(7.5)
@@ -341,7 +356,7 @@ def build():
     vol_held = int((solved.vol1 <= solved.vol0).sum())
 
     slide = prs.slides.add_slide(blank)
-    _header(slide, prs, "Combined summary — solved sites", f"{len(solved)} sites  ·  30 Oct–1 Nov versus 3–9 Dec  ·  daily FEG and OSS")
+    _header(slide, prs, "Combined summary — solved sites", f"{len(solved)} sites  ·  30 Oct–1 Nov versus 20–26 Dec  ·  daily FEG and OSS")
     tiles = [
         ("DL user throughput", f"{tp_oct:.2f} → {tp_dec:.2f} Mbps", f"Up {tp_dec - tp_oct:.2f} Mbps  ({(tp_dec / tp_oct - 1) * 100:.0f}%)"),
         ("Data volume", f"{vol_oct:,.0f} → {vol_dec:,.0f} GB/day", f"Up {vol_dec - vol_oct:,.0f} GB  ({(vol_dec / vol_oct - 1) * 100:.0f}%)"),
@@ -369,7 +384,7 @@ def build():
         f"Every solved site has higher DL user throughput. Volume rose on {vol_up} sites and held on {vol_held} sites.",
         f"The average site throughput rose from {solved.tp0.mean():.2f} Mbps to {solved.tp1.mean():.2f} Mbps. The median site gain is {solved.tp_gain.median():.2f} Mbps.",
         f"Combined FEG Max DL rose from {feg_oct:,.0f} Mbps to {feg_dec:,.0f} Mbps, up {(feg_dec / feg_oct - 1) * 100:.0f}%. The median site FEG gain is {(solved.rx1 - solved.rx0).median():.0f} Mbps.",
-        "Throughput on this slide is the combined Num divided by the combined Denom, so a high-volume site counts more than a low-volume site. Orange marks 30 Oct–1 Nov. Green marks 3–9 Dec.",
+        "Throughput on this slide is the combined Num divided by the combined Denom, so a high-volume site counts more than a low-volume site. Orange marks 30 Oct–1 Nov. Green marks 20–26 Dec.",
     ]
     for i, line in enumerate(observations):
         p = note.text_frame.paragraphs[0] if i == 0 else note.text_frame.add_paragraph()
@@ -378,12 +393,12 @@ def build():
     _footer(slide, 1, pages, "Combined throughput uses the sum of Num divided by the sum of Denom across the solved sites. L900 is dropped.")
 
     slide = prs.slides.add_slide(blank)
-    _header(slide, prs, "Combined chart — solved sites", "Orange is 30 Oct–1 Nov. Green is 3–9 Dec. Throughput is on its own axis.")
+    _header(slide, prs, "Combined chart — solved sites", "Orange is 30 Oct–1 Nov. Green is 20–26 Dec. Throughput is on its own axis.")
     slide.shapes.add_picture(str(combined_png), Inches(0.25), Inches(0.98), Inches(12.8), Inches(5.95))
     _footer(slide, 2, pages, "FEG and volume are the daily sum across the solved sites. Throughput is the combined daily Num / Denom.")
 
     slide = prs.slides.add_slide(blank)
-    _header(slide, prs, "Solved sites — daily FEG and OSS long trend", "Ericsson  ·  1 Sep 2026 – 9 Dec 2026  ·  latest check 3–9 Dec")
+    _header(slide, prs, "Solved sites — daily FEG and OSS long trend", "Ericsson  ·  1 Sep 2026 – 26 Dec 2026  ·  latest check 20–26 Dec")
     counts = [
         ("Sites checked", str(len(table))),
         ("Issue sites on the 30 Oct–1 Nov report", str(issue_n)),
@@ -413,19 +428,41 @@ def build():
         "Solved means the long trend agrees on both sides.",
         "FEG is the daily sum of Max DL Capacity Usage across the ERBS of the site. UL is not used.",
         "OSS is the site rollup. L900 cells are dropped. DL user throughput is the sum of Num divided by the sum of Denom.",
-        "Baseline is 30 Oct–1 Nov. Latest week is 3–9 Dec. Yellow band is the baseline. Green band is the latest week.",
-        "FEG: December median at least 15 Mbps and 15% above October, and every December day at least 10 Mbps above the October median.",
-        "OSS: December DL user throughput at least 1 Mbps and 10% above October, at least 0.3 Mbps above September, and volume not down by more than 5%.",
+        "Baseline is 30 Oct–1 Nov. Latest week is 20–26 Dec. A latest-week day counts only when FEG is above 0 and OSS throughput is present.",
+        "FEG: latest-week median at least 15 Mbps and 15% above October, and every counted day at least 10 Mbps above the October median.",
+        "OSS: latest-week DL user throughput at least 1 Mbps and 10% above October, at least 0.3 Mbps above September, and volume not down by more than 5%.",
     ]
     for i, line in enumerate(lines):
         p = note.text_frame.paragraphs[0] if i == 0 else note.text_frame.add_paragraph()
         p.space_after = Pt(6)
         _set_run(p, line, 12, NAVY if i == 0 else INK, i == 0)
-    _footer(slide, 3, pages, "Daily FEG and OSS files uploaded 24 Dec 2026. Every site with both files is checked.")
+    _footer(slide, 3, pages, "Daily FEG and OSS through 26 Dec 2026. Files uploaded 27 Dec 2026. Every site with both files is checked.")
 
-    headers = ("#", "Site", "Oct list", "FEG Oct", "FEG Dec", "DL TP Sep", "DL TP Oct", "DL TP Dec", "Volume Dec", "Step")
+    earlier = _earlier_solved()
+    still = sorted(set(solved.site) & earlier)
+    lost = sorted(earlier - set(solved.site))
+    added = sorted(set(solved.site) - earlier)
+    slide = prs.slides.add_slide(blank)
+    _header(slide, prs, "Change since the 3–9 Dec check", "Same solved rules. Latest week is now 20–26 Dec.")
+    change_lines = [
+        f"Solved on 3–9 Dec: {len(earlier)} sites. Solved on 20–26 Dec: {len(solved)} sites.",
+        f"Still solved: {len(still)}. Newly solved: {len(added)}. No longer solved: {len(lost)}.",
+        "Still solved: " + ", ".join(still) + ".",
+        "Newly solved: " + ", ".join(added) + ".",
+        "No longer solved: " + ", ".join(lost) + ".",
+        "A site leaves the solved list when the latest week no longer clears both the FEG rise and the OSS throughput rise, or when the latest week has no usable data.",
+    ]
+    box = slide.shapes.add_textbox(Inches(0.35), Inches(1.10), Inches(12.6), Inches(5.8))
+    box.text_frame.word_wrap = True
+    for i, line in enumerate(change_lines):
+        p = box.text_frame.paragraphs[0] if i == 0 else box.text_frame.add_paragraph()
+        p.space_after = Pt(8)
+        _set_run(p, line, 14, NAVY if i < 2 else INK, i < 2)
+    _footer(slide, 4, pages, "The 3–9 Dec list is the previous solved check. The current list uses 20–26 Dec.")
+
+    headers = ("#", "Site", "Oct list", "FEG Oct", "FEG now", "DL TP Sep", "DL TP Oct", "DL TP now", "Volume now", "Step")
     widths = (0.42, 1.20, 2.15, 1.05, 1.05, 1.15, 1.15, 1.15, 1.25, 1.00)
-    chunks = [solved.iloc[:17], solved.iloc[17:]]
+    chunks = [solved.iloc[i : i + 17] for i in range(0, len(solved), 17)]
     for chunk_i, chunk in enumerate(chunks):
         slide = prs.slides.add_slide(blank)
         _header(slide, prs, "Solved sites", "October issue sites first, then the largest DL user throughput gain")
@@ -438,7 +475,7 @@ def build():
             _fill(cell, "1F4E79")
             cell.text_frame.paragraphs[0].alignment = PP_ALIGN.CENTER
             _set_run(cell.text_frame.paragraphs[0], text, 10, WHITE, True)
-        start_no = 1 if chunk_i == 0 else 18
+        start_no = chunk_i * 17 + 1
         for row_i, item in enumerate(chunk.itertuples(index=False), start=1):
             step = "" if item.step is None or pd.isna(item.step) else pd.Timestamp(item.step).strftime("%d %b")
             oct_list = item.severity if item.issue else "No"
@@ -460,7 +497,7 @@ def build():
                 cell.vertical_anchor = MSO_ANCHOR.MIDDLE
                 cell.text_frame.paragraphs[0].alignment = PP_ALIGN.CENTER
                 _set_run(cell.text_frame.paragraphs[0], text, 10, INK, col == 1)
-        _footer(slide, 3 + chunk_i + 1, pages, "FEG is Mbps. DL user throughput is Mbps. Data volume is GB per day. Green rows were on the October issue list.")
+        _footer(slide, 4 + chunk_i + 1, pages, "FEG is Mbps. DL user throughput is Mbps. Data volume is GB per day. Green rows were on the October issue list.")
 
     for offset, item in enumerate(solved.itertuples(index=False), start=1):
         png = CHARTS / f"{item.site}.png"
@@ -482,7 +519,7 @@ def build():
         vol_word = "up" if vol_delta > 0 else "held"
         sentences = [
             f"Throughput up {tp_delta:.2f} Mbps. Data volume {vol_word} {abs(vol_delta):.0f} GB.",
-            f"Daily FEG median {item.rx0:.0f} → {item.rx1:.0f} Mbps. December minimum {item.rxmin:.0f} Mbps. {step_text}",
+            f"Daily FEG median {item.rx0:.0f} → {item.rx1:.0f} Mbps. Latest-week minimum {item.rxmin:.0f} Mbps. {step_text}",
             f"DL user throughput {item.tp0:.2f} → {item.tp1:.2f} Mbps ({(item.tp1 / item.tp0 - 1) * 100:.0f}%). September average {item.tpsep:.2f} Mbps.",
             f"Data volume {item.vol0:.0f} → {item.vol1:.0f} GB ({(item.vol1 / item.vol0 - 1) * 100:.0f}%).",
         ]
@@ -490,7 +527,7 @@ def build():
             p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
             p.space_after = Pt(2)
             _set_run(p, line, 13, NAVY if i == 0 else INK, i == 0)
-        _footer(slide, 5 + offset, pages, "Orange: 30 Oct–1 Nov. Green: 3–9 Dec. Throughput is drawn on its own chart.")
+        _footer(slide, 4 + list_pages + offset, pages, "Orange: 30 Oct–1 Nov. Green: 20–26 Dec. Throughput is drawn on its own chart.")
 
     prs.save(OUT)
     print(f"wrote {OUT} slides {pages} solved {len(solved)}")
