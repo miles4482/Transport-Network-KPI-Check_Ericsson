@@ -20,7 +20,11 @@ import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from io import BytesIO
+from zipfile import ZIP_DEFLATED, ZipFile
+
 from openpyxl import load_workbook
+from PIL import Image
 from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE
@@ -32,7 +36,7 @@ FEG = Path("/tmp/eric_feg_site_daily.pkl")
 OSS = Path("/tmp/eric_oss_all_daily.pkl")
 BOOK = ROOT / "FEGE_Choked_Flat_Sites_Ericsson_v42.xlsx"
 CHARTS = Path("/tmp/eric_solved_all_charts")
-OUT = ROOT / "Solved_Sites_Ericsson_LongTrend_v12.pptx"
+OUT = ROOT / "Solved_Sites_Ericsson_LongTrend_v13.pptx"
 OSS_RAW = Path("/tmp/eric_raw/oss")
 CELL_CACHE = Path("/tmp/eric_solved_cells_all_23dec.pkl")
 CELL_DAILY = Path("/tmp/eric_solved_cells_daily_23dec.pkl")
@@ -163,6 +167,22 @@ def score():
             }
         )
     return pd.DataFrame(rows), feg_by, oss_by, len(issue)
+
+
+def compress_pptx(path: Path) -> None:
+    """Keep chart images small enough for the deck to stay under 15 MB."""
+    tmp = path.with_suffix(".compressing.pptx")
+    with ZipFile(path, "r") as src, ZipFile(tmp, "w", compression=ZIP_DEFLATED) as dst:
+        for item in src.infolist():
+            data = src.read(item.filename)
+            if item.filename.startswith("ppt/media/") and item.filename.lower().endswith(".png"):
+                image = Image.open(BytesIO(data)).convert("RGB")
+                packed = image.convert("P", palette=Image.Palette.ADAPTIVE, colors=128)
+                buf = BytesIO()
+                packed.save(buf, format="PNG", optimize=True)
+                data = buf.getvalue()
+            dst.writestr(item, data)
+    tmp.replace(path)
 
 
 def _set_run(paragraph, text, size, color, bold=False):
@@ -790,7 +810,8 @@ def build():
     _footer(slide, pages, pages)
 
     prs.save(OUT)
-    print(f"wrote {OUT} slides {pages} solved {len(solved)}")
+    compress_pptx(OUT)
+    print(f"wrote {OUT} slides {pages} solved {len(solved)} size {OUT.stat().st_size}")
     print(solved[["site", "issue", "rx0", "rx1", "tp0", "tp1", "step"]].to_string(index=False))
 
 
