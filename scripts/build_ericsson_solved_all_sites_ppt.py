@@ -18,6 +18,8 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
+from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
 import numpy as np
 import pandas as pd
 from io import BytesIO
@@ -36,9 +38,9 @@ FEG = Path("/tmp/eric_feg_site_daily.pkl")
 OSS = Path("/tmp/eric_oss_all_daily.pkl")
 BOOK = ROOT / "FEGE_Choked_Flat_Sites_Ericsson_v42.xlsx"
 CHARTS = Path("/tmp/eric_solved_all_charts")
-OUT = ROOT / "Solved_Sites_Ericsson_LongTrend_v13.pptx"
+OUT = ROOT / "Solved_Sites_Ericsson_LongTrend_v14.pptx"
 OSS_RAW = Path("/tmp/eric_raw/oss")
-CELL_CACHE = Path("/tmp/eric_solved_cells_all_23dec.pkl")
+CELL_CACHE = Path("/tmp/eric_solved_cells_site_windows_v14.pkl")
 CELL_DAILY = Path("/tmp/eric_solved_cells_daily_23dec.pkl")
 
 PRE_START = pd.Timestamp("2026-10-28")
@@ -73,29 +75,40 @@ def _issue_sites() -> dict[str, dict]:
     return rows
 
 
-def _step_date(series: pd.Series, base: float):
-    if not np.isfinite(base):
-        return None
-    threshold = base + max(15.0, 0.15 * base)
-    for day in pd.date_range("2026-11-02", LATE_START, freq="D"):
-        value = series.get(day, float("nan"))
-        if not np.isfinite(value) or float(value) < threshold:
+def _tx_increase_date(series: pd.Series):
+    series = series.sort_index()
+    last_start = TREND_END - pd.Timedelta(days=7)
+    for day in pd.date_range("2026-10-01", last_start, freq="D"):
+        prior = series.loc[day - pd.Timedelta(days=7) : day - pd.Timedelta(days=1)].dropna()
+        if len(prior) < 5:
             continue
-        ok = True
-        cursor = day
-        while cursor <= LATE_START:
-            window = series.loc[cursor : cursor + pd.Timedelta(days=6)].dropna()
-            if len(window) < 5:
-                ok = False
-                break
-            median = float(window.median())
-            if not (median >= base + 15 and median >= base * 1.15):
-                ok = False
-                break
-            cursor += pd.Timedelta(days=7)
-        if ok:
-            return day
+        base = float(prior.median())
+        value = series.get(day, float("nan"))
+        if base <= 0 or not np.isfinite(value):
+            continue
+        threshold = base + max(15.0, 0.15 * base)
+        if float(value) < threshold:
+            continue
+        hold = series.loc[day : day + pd.Timedelta(days=6)].dropna()
+        later = series.loc[day:TREND_END].dropna()
+        if len(hold) < 5 or later.empty:
+            continue
+        if float(hold.median()) < threshold:
+            continue
+        if float(later.median()) < base + max(10.0, 0.10 * base):
+            continue
+        return day
     return None
+
+
+def _site_windows(step):
+    step = pd.Timestamp(step)
+    return (
+        step - pd.Timedelta(days=5),
+        step - pd.Timedelta(days=1),
+        step + pd.Timedelta(days=3),
+        step + pd.Timedelta(days=7),
+    )
 
 
 def score():
@@ -107,44 +120,53 @@ def score():
     oss = oss[oss.day <= TREND_END]
     issue = _issue_sites()
     sites = sorted(set(feg["Site Name"]) & set(oss["Site Name"]))
-    feg_pre = feg[(feg.day >= PRE_START) & (feg.day <= PRE_END)].groupby("Site Name").dl.agg(["median", "count"])
-    feg_late_days = feg[(feg.day >= LATE_START) & (feg.day <= LATE_END) & (feg.dl > 0)]
-    oss_late_days = oss[(oss.day >= LATE_START) & (oss.day <= LATE_END) & oss.tp.notna() & (oss.vol > 0)]
-    feg_late = feg_late_days.groupby("Site Name").dl.agg(["median", "min", "count"])
-    oss_pre = oss[(oss.day >= PRE_START) & (oss.day <= PRE_END)].groupby("Site Name").agg(tp=("tp", "mean"), vol=("vol", "mean"))
-    oss_late = oss_late_days.groupby("Site Name").agg(tp=("tp", "mean"), vol=("vol", "mean"), n=("tp", "count"))
     oss_sep = oss[(oss.day >= SEP_START) & (oss.day <= SEP_END)].groupby("Site Name").tp.mean()
     feg_by = {site: part.sort_values("day") for site, part in feg.groupby("Site Name")}
     oss_by = {site: part.sort_values("day") for site, part in oss.groupby("Site Name")}
     rows = []
     for site in sites:
-        if site not in feg_pre.index or site not in feg_late.index or site not in oss_pre.index or site not in oss_late.index:
+        series = feg_by[site].set_index("day")["dl"]
+        step = _tx_increase_date(series)
+        if step is None:
             continue
-        rx0 = float(feg_pre.loc[site, "median"])
-        rx1 = float(feg_late.loc[site, "median"])
-        rxmin = float(feg_late.loc[site, "min"])
-        tp0 = float(oss_pre.loc[site, "tp"])
-        tp1 = float(oss_late.loc[site, "tp"])
-        vol0 = float(oss_pre.loc[site, "vol"])
-        vol1 = float(oss_late.loc[site, "vol"])
+        pre_start, pre_end, post_start, post_end = _site_windows(step)
+        feg_pre = feg_by[site][(feg_by[site].day >= pre_start) & (feg_by[site].day <= pre_end) & (feg_by[site].dl > 0)]
+        feg_post = feg_by[site][(feg_by[site].day >= post_start) & (feg_by[site].day <= post_end) & (feg_by[site].dl > 0)]
+        feg_late = feg_by[site][(feg_by[site].day >= LATE_START) & (feg_by[site].day <= LATE_END) & (feg_by[site].dl > 0)]
+        oss_pre = oss_by[site][(oss_by[site].day >= pre_start) & (oss_by[site].day <= pre_end) & oss_by[site].tp.notna()]
+        oss_post = oss_by[site][(oss_by[site].day >= post_start) & (oss_by[site].day <= post_end) & oss_by[site].tp.notna() & (oss_by[site].vol > 0)]
+        oss_late = oss_by[site][(oss_by[site].day >= LATE_START) & (oss_by[site].day <= LATE_END) & oss_by[site].tp.notna() & (oss_by[site].vol > 0)]
+        if min(len(feg_pre), len(feg_post), len(oss_pre), len(oss_post), len(feg_late), len(oss_late)) < 4:
+            continue
+        rx0 = float(feg_pre.dl.median())
+        rx1 = float(feg_post.dl.median())
+        rxmin = float(feg_post.dl.min())
+        tp0 = float(oss_pre.tp.mean())
+        tp1 = float(oss_post.tp.mean())
+        vol0 = float(oss_pre.vol.mean())
+        vol1 = float(oss_post.vol.mean())
+        tp_late = float(oss_late.tp.mean())
+        vol_late = float(oss_late.vol.mean())
+        rx_late = float(feg_late.dl.median())
         tpsep = float(oss_sep.loc[site]) if site in oss_sep.index else float("nan")
+        volume_ok = vol0 > 0 and vol1 >= vol0 * 0.96 and vol_late >= vol0 * 0.96
         tx = (
-            int(feg_late.loc[site, "count"]) >= 4
-            and int(feg_pre.loc[site, "count"]) >= 4
-            and (rx1 - rx0) >= 15
+            (rx1 - rx0) >= 15
             and rx1 >= rx0 * 1.15
             and rxmin >= rx0 + 10
+            and rx_late >= rx0 + 10
+            and rx_late >= rx0 * 1.15
         )
         oss_ok = (
-            int(oss_late.loc[site, "n"]) >= 4
-            and (tp1 - tp0) >= 1
+            (tp1 - tp0) >= 1
             and tp1 >= tp0 * 1.10
+            and tp_late >= tp0 + 1
+            and tp_late >= tp0 * 1.10
             and np.isfinite(tpsep)
             and tp1 >= tpsep + 0.3
-            and vol1 >= vol0 * 0.95
+            and volume_ok
         )
         meta = issue.get(site, {})
-        series = feg_by[site].set_index("day")["dl"]
         rows.append(
             {
                 "site": site,
@@ -163,7 +185,11 @@ def score():
                 "tx": bool(tx),
                 "oss": bool(oss_ok),
                 "solved": bool(tx and oss_ok),
-                "step": _step_date(series, rx0) if tx else None,
+                "step": step,
+                "pre_start": pre_start,
+                "pre_end": pre_end,
+                "post_start": post_start,
+                "post_end": post_end,
             }
         )
     return pd.DataFrame(rows), feg_by, oss_by, len(issue)
@@ -238,9 +264,25 @@ def _style_axis(axis):
         spine.set_color("#334155")
 
 
-def _bands(axis):
-    axis.axvspan(PRE_START, PRE_END, color="#F59E0B", alpha=0.28, zorder=0)
-    axis.axvspan(LATE_START, LATE_END, color="#22C55E", alpha=0.28, zorder=0)
+def _bands(axis, pre_start=None, pre_end=None, post_start=None, post_end=None):
+    if pre_start is None:
+        return
+    axis.axvspan(pre_start, pre_end, color="#F59E0B", alpha=0.28, zorder=0)
+    axis.axvspan(post_start, post_end, color="#22C55E", alpha=0.28, zorder=0)
+
+
+def _legend(axis, include_step=True, include_windows=True):
+    handles = []
+    if include_windows:
+        handles.extend(
+            [
+                Patch(facecolor="#F59E0B", alpha=0.35, label="Pre"),
+                Patch(facecolor="#22C55E", alpha=0.35, label="Post"),
+            ]
+        )
+    if include_step:
+        handles.append(Line2D([0], [0], color=STEP_COLOR, lw=1.6, ls=":", label="TX BW increase"))
+    axis.legend(handles=handles, loc="upper left", fontsize=7, frameon=True, framealpha=0.92)
 
 
 def _window_line(axis, days, values, start, end, color):
@@ -272,7 +314,7 @@ def _volume_scale(axis, values):
     axis.set_ylim(bottom, high + pad)
 
 
-def _chart(path, feg, oss, site, base, step):
+def _chart(path, feg, oss, site, base, step, pre_start, pre_end, post_start, post_end):
     fig = plt.figure(figsize=(12.6, 4.15), facecolor="white")
     grid = fig.add_gridspec(2, 2, width_ratios=[1.15, 1], hspace=0.38, wspace=0.28)
     ax_feg = fig.add_subplot(grid[:, 0])
@@ -282,21 +324,22 @@ def _chart(path, feg, oss, site, base, step):
     days = pd.to_datetime(feg["day"])
     values = feg["dl"]
     ax_feg.plot(days, values, color=FEG_COLOR, lw=2.0, zorder=3)
-    _window_line(ax_feg, days, values, PRE_START, PRE_END, OCT_COLOR)
-    _window_line(ax_feg, days, values, LATE_START, LATE_END, DEC_COLOR)
+    _window_line(ax_feg, days, values, pre_start, pre_end, OCT_COLOR)
+    _window_line(ax_feg, days, values, post_start, post_end, DEC_COLOR)
     ax_feg.axhline(base, color="#64748B", lw=1.0, ls="--", zorder=2)
     _step_mark(ax_feg, step)
-    ax_feg.set_title(f"{site}   ·   FEG Max DL   ·   TX bandwidth", loc="left", fontsize=11, color="#0B2545", fontweight="bold")
+    ax_feg.set_title(f"{site}   ·   TX BW", loc="left", fontsize=11, color="#0B2545", fontweight="bold")
     ax_feg.set_ylabel("Mbps", fontsize=9, color="#0B2545")
-    _bands(ax_feg)
+    _bands(ax_feg, pre_start, pre_end, post_start, post_end)
     _style_axis(ax_feg)
+    _legend(ax_feg)
 
     oss_days = pd.to_datetime(oss["day"])
     bar_colors = []
     for day in oss_days:
-        if PRE_START <= day <= PRE_END:
+        if pre_start <= day <= pre_end:
             bar_colors.append(OCT_COLOR)
-        elif LATE_START <= day <= LATE_END:
+        elif post_start <= day <= post_end:
             bar_colors.append(DEC_COLOR)
         else:
             bar_colors.append(VOL_COLOR)
@@ -304,42 +347,46 @@ def _chart(path, feg, oss, site, base, step):
     ax_vol.set_title("Data volume", loc="left", fontsize=11, color="#0B2545", fontweight="bold")
     ax_vol.set_ylabel("GB", fontsize=9, color="#0B2545")
     _step_mark(ax_vol, step)
-    _bands(ax_vol)
+    _bands(ax_vol, pre_start, pre_end, post_start, post_end)
     _style_axis(ax_vol)
     _volume_scale(ax_vol, oss["vol"])
     ax_vol.tick_params(labelbottom=False)
+    _legend(ax_vol)
 
     tp = oss["tp"]
     ax_tp.plot(oss_days, tp, color=TP_COLOR, lw=2.2, zorder=3)
-    _window_line(ax_tp, oss_days, tp, PRE_START, PRE_END, OCT_COLOR)
-    _window_line(ax_tp, oss_days, tp, LATE_START, LATE_END, DEC_COLOR)
-    ax_tp.set_title("DL user throughput", loc="left", fontsize=11, color="#9F1239", fontweight="bold")
+    _window_line(ax_tp, oss_days, tp, pre_start, pre_end, OCT_COLOR)
+    _window_line(ax_tp, oss_days, tp, post_start, post_end, DEC_COLOR)
+    ax_tp.set_title("DL user Throughput", loc="left", fontsize=11, color="#9F1239", fontweight="bold")
     ax_tp.set_ylabel("Mbps", fontsize=9, color="#9F1239")
     _step_mark(ax_tp, step)
-    _bands(ax_tp)
+    _bands(ax_tp, pre_start, pre_end, post_start, post_end)
     _style_axis(ax_tp)
+    _legend(ax_tp)
 
     fig.savefig(path, dpi=120, bbox_inches="tight", facecolor="white")
     plt.close(fig)
 
 
-def _cell_chart(path, daily, site, cell):
+def _cell_chart(path, daily, site, cell, step, pre_start, pre_end, post_start, post_end):
     fig, axes = plt.subplots(2, 1, figsize=(12.4, 4.35), sharex=True, facecolor="white")
     days = pd.to_datetime(daily["day"])
-    bar_colors = [OCT_COLOR if PRE_START <= day <= PRE_END else DEC_COLOR if LATE_START <= day <= LATE_END else VOL_COLOR for day in days]
+    bar_colors = [OCT_COLOR if pre_start <= day <= pre_end else DEC_COLOR if post_start <= day <= post_end else VOL_COLOR for day in days]
     axes[0].bar(days, daily["vol"], color=bar_colors, width=0.85, zorder=3)
     axes[0].set_title(f"{site}   ·   {cell}   ·   Data volume", loc="left", fontsize=12, color="#0B2545", fontweight="bold")
     axes[0].set_ylabel("GB", fontsize=9)
     _volume_scale(axes[0], daily["vol"])
     tp = pd.to_numeric(daily["tp"], errors="coerce").replace([np.inf, -np.inf], np.nan)
     axes[1].plot(days, tp, color=TP_COLOR, lw=2.2, zorder=3)
-    _window_line(axes[1], days, tp, PRE_START, PRE_END, OCT_COLOR)
-    _window_line(axes[1], days, tp, LATE_START, LATE_END, DEC_COLOR)
-    axes[1].set_title("DL user throughput", loc="left", fontsize=12, color="#9F1239", fontweight="bold")
+    _window_line(axes[1], days, tp, pre_start, pre_end, OCT_COLOR)
+    _window_line(axes[1], days, tp, post_start, post_end, DEC_COLOR)
+    axes[1].set_title("DL user Throughput", loc="left", fontsize=12, color="#9F1239", fontweight="bold")
     axes[1].set_ylabel("Mbps", fontsize=9)
     for axis in axes:
-        _bands(axis)
+        _step_mark(axis, step)
+        _bands(axis, pre_start, pre_end, post_start, post_end)
         _style_axis(axis)
+        _legend(axis)
     _volume_scale(axes[0], daily["vol"])
     fig.tight_layout()
     fig.savefig(path, dpi=110, facecolor="white")
@@ -365,27 +412,27 @@ def _combined_chart(path, feg_day, oss_day):
     fig, axes = plt.subplots(3, 1, figsize=(12.6, 5.55), sharex=True, facecolor="white")
     days = pd.to_datetime(feg_day["day"])
     axes[0].plot(days, feg_day["dl"], color=FEG_COLOR, lw=2.1, zorder=3)
-    _window_line(axes[0], days, feg_day["dl"], PRE_START, PRE_END, OCT_COLOR)
-    _window_line(axes[0], days, feg_day["dl"], LATE_START, LATE_END, DEC_COLOR)
-    axes[0].set_title("Combined FEG Max DL of the solved sites   ·   TX bandwidth", loc="left", fontsize=12, color="#0B2545", fontweight="bold")
+    axes[0].set_title("Combined TX BW of the solved sites", loc="left", fontsize=12, color="#0B2545", fontweight="bold")
     axes[0].set_ylabel("Mbps", fontsize=9)
 
     oss_days = pd.to_datetime(oss_day["day"])
-    bar_colors = [OCT_COLOR if PRE_START <= day <= PRE_END else DEC_COLOR if LATE_START <= day <= LATE_END else VOL_COLOR for day in oss_days]
-    axes[1].bar(oss_days, oss_day["vol"], color=bar_colors, width=0.85, zorder=3)
+    axes[1].bar(oss_days, oss_day["vol"], color=VOL_COLOR, width=0.85, zorder=3)
     axes[1].set_title("Combined data volume", loc="left", fontsize=12, color="#0B2545", fontweight="bold")
     axes[1].set_ylabel("GB", fontsize=9)
     _volume_scale(axes[1], oss_day["vol"])
 
     axes[2].plot(oss_days, oss_day["tp"], color=TP_COLOR, lw=2.3, zorder=3)
-    _window_line(axes[2], oss_days, oss_day["tp"], PRE_START, PRE_END, OCT_COLOR)
-    _window_line(axes[2], oss_days, oss_day["tp"], LATE_START, LATE_END, DEC_COLOR)
-    axes[2].set_title("Combined DL user throughput", loc="left", fontsize=12, color="#9F1239", fontweight="bold")
+    axes[2].set_title("Combined DL user Throughput", loc="left", fontsize=12, color="#9F1239", fontweight="bold")
     axes[2].set_ylabel("Mbps", fontsize=9)
 
     for axis in axes:
-        _bands(axis)
         _style_axis(axis)
+        axis.legend(
+            handles=[Line2D([0], [0], color=FEG_COLOR if axis is axes[0] else VOL_COLOR if axis is axes[1] else TP_COLOR, lw=2.2, label="TX BW" if axis is axes[0] else "Data volume" if axis is axes[1] else "DL user Throughput")],
+            loc="upper left",
+            fontsize=8,
+            frameon=True,
+        )
     fig.tight_layout()
     fig.savefig(path, dpi=120, facecolor="white")
     plt.close(fig)
@@ -416,7 +463,7 @@ def _add_site_slide(prs, blank, item, offset, total, png, page, pages, clear: bo
     step = None if item.step is None or pd.isna(item.step) else pd.Timestamp(item.step)
     where = f"{item.category}  ·  {item.severity}" if item.issue else "Solved site"
     slide = prs.slides.add_slide(blank)
-    _header(slide, prs, f"Solved: {item.site}", f"{where}    ·    {offset} of {total}")
+    _header(slide, prs, f"Solved: {item.site}", "")
     slide.shapes.add_picture(str(png), Inches(0.18), Inches(0.96), Inches(12.95), Inches(4.15))
     notes = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Inches(0.22), Inches(5.20), Inches(12.9), Inches(1.85))
     notes.fill.solid()
@@ -424,20 +471,22 @@ def _add_site_slide(prs, blank, item, offset, total, png, page, pages, clear: bo
     notes.line.color.rgb = RGBColor(0xD0, 0xD7, 0xE2)
     tf = notes.text_frame
     tf.word_wrap = True
-    step_text = "No sustained FEG step found." if step is None else f"Dotted line: FEG stayed up from {step:%d %b}."
+    step_text = "" if step is None else f"TX BW increased on {step:%d %b}."
     tp_delta = item.tp1 - item.tp0
     vol_delta = item.vol1 - item.vol0
-    vol_word = "up" if vol_delta > 0 else "held"
+    vol_word = "up" if vol_delta > 0 else "down" if vol_delta < 0 else "held"
     sentences = [
-        f"Throughput up {tp_delta:.2f} Mbps. Data volume {vol_word} {abs(vol_delta):.0f} GB.",
-        f"Daily FEG median {item.rx0:.0f} → {item.rx1:.0f} Mbps. Latest-window minimum {item.rxmin:.0f} Mbps. {step_text}",
-        f"DL user throughput {item.tp0:.2f} → {item.tp1:.2f} Mbps ({(item.tp1 / item.tp0 - 1) * 100:.0f}%).",
-        f"Data volume {item.vol0:.0f} → {item.vol1:.0f} GB ({(item.vol1 / item.vol0 - 1) * 100:.0f}%).",
+        f"DL user Throughput up {tp_delta:.2f} Mbps. Data volume {vol_word} {abs(vol_delta):.0f} GB.",
+        f"TX BW {item.rx0:.0f} → {item.rx1:.0f} Mbps. {step_text}",
+        f"DL user Throughput {item.tp0:.2f} → {item.tp1:.2f} Mbps ({(item.tp1 / item.tp0 - 1) * 100:.0f}%).",
+        f"Data volume {item.vol0:.0f} → {item.vol1:.0f} GB ({(item.vol1 / item.vol0 - 1) * 100:.0f}%). Pre {item.pre_start:%d %b}–{item.pre_end:%d %b}. Post {item.post_start:%d %b}–{item.post_end:%d %b}.",
     ]
+    tf.paragraphs[0].alignment = PP_ALIGN.LEFT
     for i, line in enumerate(sentences):
         p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
+        p.alignment = PP_ALIGN.LEFT
         p.space_after = Pt(2)
-        _set_run(p, line, 13, NAVY if i == 0 else INK, i == 0)
+        _set_run(p, line, 13, RGBColor(0x9F, 0x12, 0x39) if i in (0, 2) else INK, i in (0, 2))
     _footer(slide, page, pages)
 
 
@@ -470,7 +519,7 @@ def _cell_daily(sites: set[str]) -> pd.DataFrame:
     return daily
 
 
-def _solved_cells(sites: set[str]) -> pd.DataFrame:
+def _solved_cells(sites: set[str], windows: dict) -> pd.DataFrame:
     if CELL_CACHE.exists():
         cached = pd.read_pickle(CELL_CACHE)
         if set(cached["site"]) <= sites and len(cached):
@@ -500,14 +549,19 @@ def _solved_cells(sites: set[str]) -> pd.DataFrame:
         }
     )
 
-    def _window(start, end):
-        part = raw[(raw.day >= start) & (raw.day <= end) & (raw.d > 0)]
+    def _window(which):
+        parts = []
+        for site, bounds in windows.items():
+            start, end = bounds[which]
+            part = raw[(raw["Site Name"] == site) & (raw.day >= start) & (raw.day <= end) & (raw.d > 0)]
+            parts.append(part)
+        part = pd.concat(parts, ignore_index=True)
         grouped = part.groupby(["Site Name", "EUtranCell Id"], as_index=False).agg(n=("n", "sum"), d=("d", "sum"), vol=("vol", "mean"))
         grouped["tp"] = grouped["n"] / grouped["d"]
         return grouped
 
-    before = _window(PRE_START, PRE_END)
-    now = _window(LATE_START, LATE_END)
+    before = _window("pre")
+    now = _window("post")
     cells = before.merge(now, on=["Site Name", "EUtranCell Id"], suffixes=("_0", "_1"))
     cells = cells.sort_values(["tp_0", "Site Name", "EUtranCell Id"]).reset_index(drop=True)
     cells = cells.rename(columns={"Site Name": "site", "EUtranCell Id": "cell"})
@@ -560,7 +614,11 @@ def build():
         ["clear", "issue", "tp_gain", "site"],
         ascending=[False, False, False, True],
     )
-    cells = _solved_cells(set(solved["site"]))
+    windows = {
+        item.site: {"pre": (item.pre_start, item.pre_end), "post": (item.post_start, item.post_end)}
+        for item in solved.itertuples(index=False)
+    }
+    cells = _solved_cells(set(solved["site"]), windows)
     daily = _cell_daily(set(solved["site"]))
     improved_cells = cells[cells.tp_1 > cells.tp_0].copy()
     site_order = (
@@ -577,16 +635,20 @@ def build():
     feg_day, oss_day = _combined_series(set(solved["site"]))
     combined_png = CHARTS / "combined_solved.png"
     _combined_chart(combined_png, feg_day, oss_day)
-    feg_oct = float(feg_day.loc[(feg_day.day >= PRE_START) & (feg_day.day <= PRE_END), "dl"].median())
-    feg_dec = float(feg_day.loc[(feg_day.day >= LATE_START) & (feg_day.day <= LATE_END), "dl"].median())
-    vol_oct = float(oss_day.loc[(oss_day.day >= PRE_START) & (oss_day.day <= PRE_END), "vol"].mean())
-    vol_dec = float(oss_day.loc[(oss_day.day >= LATE_START) & (oss_day.day <= LATE_END), "vol"].mean())
-    tp_oct_part = oss_day.loc[(oss_day.day >= PRE_START) & (oss_day.day <= PRE_END)]
-    tp_dec_part = oss_day.loc[(oss_day.day >= LATE_START) & (oss_day.day <= LATE_END)]
-    tp_sep_part = oss_day.loc[(oss_day.day >= SEP_START) & (oss_day.day <= SEP_END)]
-    tp_oct = float(tp_oct_part.n.sum() / tp_oct_part.d.sum())
-    tp_dec = float(tp_dec_part.n.sum() / tp_dec_part.d.sum())
-    tp_sep = float(tp_sep_part.n.sum() / tp_sep_part.d.sum())
+    oss_raw = pd.read_pickle(OSS)
+    oss_raw["day"] = pd.to_datetime(oss_raw["day"])
+    pre_parts = []
+    post_parts = []
+    for item in solved.itertuples(index=False):
+        part = oss_raw[oss_raw["Site Name"] == item.site]
+        pre_parts.append(part[(part.day >= item.pre_start) & (part.day <= item.pre_end)])
+        post_parts.append(part[(part.day >= item.post_start) & (part.day <= item.post_end)])
+    pre_all = pd.concat(pre_parts, ignore_index=True)
+    post_all = pd.concat(post_parts, ignore_index=True)
+    tp_oct = float(pre_all.n.sum() / pre_all.d.sum())
+    tp_dec = float(post_all.n.sum() / post_all.d.sum())
+    vol_oct = float(solved.vol0.sum())
+    vol_dec = float(solved.vol1.sum())
     vol_up = int((solved.vol1 > solved.vol0).sum())
     vol_held = int((solved.vol1 <= solved.vol0).sum())
 
@@ -596,7 +658,7 @@ def build():
     slide = prs.slides.add_slide(blank)
     _header(slide, prs, "Combined summary — solved sites", f"{len(solved)} sites  ·  {len(cells)} cells")
     tiles = [
-        ("DL user throughput", f"{tp_oct:.2f} → {tp_dec:.2f} Mbps", f"Up {tp_dec - tp_oct:.2f} Mbps  ({(tp_dec / tp_oct - 1) * 100:.0f}%)"),
+        ("DL user Throughput", f"{tp_oct:.2f} → {tp_dec:.2f} Mbps", f"Up {tp_dec - tp_oct:.2f} Mbps  ({(tp_dec / tp_oct - 1) * 100:.0f}%)"),
         ("Data volume", f"{vol_oct:,.0f} → {vol_dec:,.0f} GB/day", f"Up {vol_dec - vol_oct:,.0f} GB  ({(vol_dec / vol_oct - 1) * 100:.0f}%)"),
         ("Cells improved", f"{improved} of {len(cells)}", f"{reached} cells moved from below 7 to 7 Mbps or higher"),
     ]
@@ -617,9 +679,9 @@ def build():
     note = slide.shapes.add_textbox(Inches(0.35), Inches(2.36), Inches(12.6), Inches(1.15))
     note.text_frame.word_wrap = True
     observations = [
-        f"DL user throughput increased from {tp_oct:.2f} Mbps to {tp_dec:.2f} Mbps, up {tp_dec - tp_oct:.2f} Mbps ({(tp_dec / tp_oct - 1) * 100:.0f}%).",
+        f"DL user Throughput increased from {tp_oct:.2f} Mbps to {tp_dec:.2f} Mbps, up {tp_dec - tp_oct:.2f} Mbps ({(tp_dec / tp_oct - 1) * 100:.0f}%).",
         f"Data volume increased from {vol_oct:,.0f} GB/day to {vol_dec:,.0f} GB/day, up {vol_tb:.2f} TB/day ({(vol_dec / vol_oct - 1) * 100:.0f}%).",
-        f"{improved} of {len(cells)} cells improved. Cell trends start from the lowest throughput, one site at a time.",
+        f"{improved} of {len(cells)} cells improved.",
     ]
     _set_run(note.text_frame.paragraphs[0], "Observations", 14, NAVY, True)
     for line in observations:
@@ -658,13 +720,13 @@ def build():
     _footer(slide, 1, pages)
 
     slide = prs.slides.add_slide(blank)
-    _header(slide, prs, "Combined chart — solved sites", "Orange is 28 Oct–1 Nov. Green is 19–23 Dec. Trend ends 23 Dec. Throughput is on its own axis.")
+    _header(slide, prs, "Combined chart — solved sites", "")
     slide.shapes.add_picture(str(combined_png), Inches(0.25), Inches(0.98), Inches(12.8), Inches(5.95))
     chart_page = 2
     _footer(slide, chart_page, pages)
 
     slide = prs.slides.add_slide(blank)
-    _header(slide, prs, "Solved sites — daily FEG and OSS long trend", "Ericsson  ·  1 Sep 2026 – 23 Dec 2026  ·  pre 28 Oct–1 Nov  ·  post 19–23 Dec")
+    _header(slide, prs, "Solved sites", "1 Sep 2026 – 23 Dec 2026")
     counts = [
         ("Sites checked", str(len(table))),
         ("Issue sites on the earlier report", str(issue_n)),
@@ -690,18 +752,12 @@ def build():
         _set_run(grid.cell(row_i, 1).text_frame.paragraphs[0], value, 12, NAVY, True)
     _footer(slide, chart_page + 1, pages)
 
-    earlier = _earlier_solved()
-    still = sorted(set(solved.site) & earlier)
-    lost = sorted(earlier - set(solved.site))
-    added = sorted(set(solved.site) - earlier)
     slide = prs.slides.add_slide(blank)
-    _header(slide, prs, "Change since the 3–9 Dec check", "Same solved rules. Latest window is now 19–23 Dec.")
+    _header(slide, prs, "Solved sites", "")
     change_lines = [
-        f"Solved on 3–9 Dec: {len(earlier)} sites. Solved on 19–23 Dec: {len(solved)} sites.",
-        f"Still solved: {len(still)}. Newly solved: {len(added)}. No longer solved: {len(lost)}.",
-        "Still solved: " + ", ".join(still) + ".",
-        "Newly solved: " + ", ".join(added) + ".",
-        "No longer solved: " + ", ".join(lost) + ".",
+        f"{len(solved)} sites improved after their own TX BW increase.",
+        f"DL user Throughput {tp_oct:.2f} → {tp_dec:.2f} Mbps.",
+        f"Data volume {vol_oct:,.0f} → {vol_dec:,.0f} GB/day.",
     ]
     box = slide.shapes.add_textbox(Inches(0.35), Inches(1.10), Inches(12.6), Inches(5.8))
     box.text_frame.word_wrap = True
@@ -711,12 +767,12 @@ def build():
         _set_run(p, line, 14, NAVY if i < 2 else INK, i < 2)
     _footer(slide, chart_page + 2, pages)
 
-    headers = ("#", "Site", "Issue list", "FEG before", "FEG now", "DL TP before", "DL TP now", "Volume now", "Step")
-    widths = (0.42, 1.30, 2.20, 1.20, 1.20, 1.40, 1.30, 1.40, 1.10)
+    headers = ("#", "Site", "TX date", "Pre", "Post", "TX before", "TX after", "DL user Throughput", "Volume now")
+    widths = (0.40, 1.15, 1.05, 1.70, 1.70, 1.05, 1.05, 2.15, 1.15)
     chunks = [solved.iloc[i : i + 17] for i in range(0, len(solved), 17)]
     for chunk_i, chunk in enumerate(chunks):
         slide = prs.slides.add_slide(blank)
-        _header(slide, prs, "Solved sites", "Clear TX and throughput steps first, then the other solved sites")
+        _header(slide, prs, "Solved sites", "")
         shape = slide.shapes.add_table(1 + len(chunk), len(headers), Inches(0.18), Inches(1.05), Inches(12.95), Inches(5.7))
         grid = shape.table
         for index, width in enumerate(widths):
@@ -729,17 +785,16 @@ def build():
         start_no = chunk_i * 17 + 1
         for row_i, item in enumerate(chunk.itertuples(index=False), start=1):
             step = "" if item.step is None or pd.isna(item.step) else pd.Timestamp(item.step).strftime("%d %b")
-            oct_list = item.severity if item.issue else "No"
             values = (
                 str(start_no + row_i - 1),
                 item.site,
-                oct_list,
+                step,
+                f"{item.pre_start:%d %b}–{item.pre_end:%d %b}",
+                f"{item.post_start:%d %b}–{item.post_end:%d %b}",
                 f"{item.rx0:.0f}",
                 f"{item.rx1:.0f}",
-                f"{item.tp0:.2f}",
-                f"{item.tp1:.2f}",
+                f"{item.tp0:.2f} → {item.tp1:.2f}",
                 f"{item.vol1:.0f}",
-                step,
             )
             for col, text in enumerate(values):
                 cell = grid.cell(row_i, col)
@@ -757,7 +812,7 @@ def build():
         item = solved_by[site]
         png = CHARTS / f"{item.site}.png"
         step = None if item.step is None or pd.isna(item.step) else pd.Timestamp(item.step)
-        _chart(png, feg_by[item.site], oss_by[item.site], item.site, item.rx0, step)
+        _chart(png, feg_by[item.site], oss_by[item.site], item.site, item.rx0, step, item.pre_start, item.pre_end, item.post_start, item.post_end)
         page += 1
         _add_site_slide(prs, blank, item, site_i, len(site_order), png, page, pages, bool(item.clear))
         site_cells = improved_cells[improved_cells.site == site].sort_values(["tp_0", "cell"])
@@ -766,14 +821,9 @@ def build():
             if series is None or series.empty:
                 continue
             cell_png = CHARTS / f"cell_{cell.site}_{cell.cell}.png"
-            _cell_chart(cell_png, series, cell.site, cell.cell)
+            _cell_chart(cell_png, series, cell.site, cell.cell, step, item.pre_start, item.pre_end, item.post_start, item.post_end)
             slide = prs.slides.add_slide(blank)
-            _header(
-                slide,
-                prs,
-                f"Cell trend: {cell.site}  ·  {cell.cell}",
-                f"{cell.site}  ·  cell {cell_i} of {len(site_cells)}  ·  lowest throughput first",
-            )
+            _header(slide, prs, f"Cell trend: {cell.site}  ·  {cell.cell}", "")
             slide.shapes.add_picture(str(cell_png), Inches(0.28), Inches(0.98), Inches(12.7), Inches(4.55))
             notes = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Inches(0.28), Inches(5.65), Inches(12.75), Inches(1.35))
             notes.fill.solid()
@@ -781,8 +831,10 @@ def build():
             notes.line.color.rgb = RGBColor(0xD0, 0xD7, 0xE2)
             tf = notes.text_frame
             tf.word_wrap = True
-            _set_run(tf.paragraphs[0], f"Throughput up {cell.tp_1 - cell.tp_0:.2f} Mbps.  {cell.tp_0:.2f} → {cell.tp_1:.2f} Mbps.", 14, NAVY, True)
+            tf.paragraphs[0].alignment = PP_ALIGN.LEFT
+            _set_run(tf.paragraphs[0], f"DL user Throughput up {cell.tp_1 - cell.tp_0:.2f} Mbps.  {cell.tp_0:.2f} → {cell.tp_1:.2f} Mbps.", 14, RGBColor(0x9F, 0x12, 0x39), True)
             p = tf.add_paragraph()
+            p.alignment = PP_ALIGN.LEFT
             vol_word = "up" if cell.vol_1 > cell.vol_0 else "down" if cell.vol_1 < cell.vol_0 else "held"
             _set_run(p, f"Data volume {vol_word}.  {cell.vol_0:.1f} → {cell.vol_1:.1f} GB.", 13, INK, False)
             page += 1
@@ -791,15 +843,14 @@ def build():
     slide = prs.slides.add_slide(blank)
     _header(slide, prs, "Annex — rules", "Solved-site check")
     annex = [
-        "A site is solved only when the TX trend and the OSS trend both stay improved.",
-        "TX is the daily sum of Max DL Capacity Usage across the ERBS of the site. UL is not used.",
-        "OSS is the site rollup. L900 cells are dropped. DL user throughput is the sum of Num divided by the sum of Denom.",
-        "Baseline is 28 Oct–1 Nov. Latest window is 19–23 Dec. Trend stops on 23 Dec. 24–26 Dec are excluded. A latest-window day counts only when TX is above 0 and OSS throughput is present.",
-        "TX: latest-week median at least 15 Mbps and 15% above the baseline, and every counted day at least 10 Mbps above the baseline median.",
-        "OSS: latest-week DL user throughput at least 1 Mbps and 10% above the baseline, at least 0.3 Mbps above September, and volume not down by more than 5%.",
-        "Combined throughput uses the sum of Num divided by the sum of Denom across the solved sites.",
-        "Orange marks 28 Oct–1 Nov. Green marks 19–23 Dec. The blue dotted line marks the date TX stayed up.",
-        "Cell trend slides show cells whose throughput improved, lowest starting throughput first, one site at a time. L900 cells are dropped. Cell throughput is Num divided by Denom.",
+        "Each site has its own TX BW increase date. The blue dotted line marks that date.",
+        "Pre is the 5 days before the TX BW increase. Post is the 5 days starting 3 days after the increase.",
+        "A site is kept only when TX BW and DL user Throughput both rise after the increase and are still higher on 19–23 Dec.",
+        "Sites are left out when DL user Throughput rose but data volume fell by 4% or more.",
+        "Orange marks the site pre window. Green marks the site post window.",
+        "Trend stops on 23 Dec. 24–26 Dec are excluded. L900 cells are dropped.",
+        "Cell slides follow each site, from the lowest starting DL user Throughput to the highest.",
+        "Combined DL user Throughput uses the sum of Num divided by the sum of Denom.",
     ]
     box = slide.shapes.add_textbox(Inches(0.40), Inches(1.15), Inches(12.5), Inches(5.6))
     box.text_frame.word_wrap = True
