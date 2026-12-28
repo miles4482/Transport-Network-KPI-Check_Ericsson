@@ -38,7 +38,7 @@ FEG = Path("/tmp/eric_feg_site_daily.pkl")
 OSS = Path("/tmp/eric_oss_all_daily.pkl")
 BOOK = ROOT / "FEGE_Choked_Flat_Sites_Ericsson_v42.xlsx"
 CHARTS = Path("/tmp/eric_solved_all_charts")
-OUT = ROOT / "Solved_Sites_Ericsson_LongTrend_v15.pptx"
+OUT = ROOT / "Solved_Sites_Ericsson_LongTrend_v16.pptx"
 OSS_RAW = Path("/tmp/eric_raw/oss")
 CELL_CACHE = Path("/tmp/eric_solved_cells_site_windows_v15.pkl")
 CELL_DAILY = Path("/tmp/eric_solved_cells_daily_23dec.pkl")
@@ -622,10 +622,7 @@ def build():
         _clear_step(item, feg_by[item.site], oss_by[item.site])
         for item in solved.itertuples(index=False)
     ]
-    solved = solved.sort_values(
-        ["clear", "issue", "tp_gain", "site"],
-        ascending=[False, False, False, True],
-    )
+    solved = solved.sort_values(["tp0", "site"], ascending=[True, True])
     windows = {
         item.site: {"pre": (item.pre_start, item.pre_end), "post": (item.post_start, item.post_end)}
         for item in solved.itertuples(index=False)
@@ -633,10 +630,7 @@ def build():
     cells = _solved_cells(set(solved["site"]), windows)
     daily = _cell_daily(set(solved["site"]))
     improved_cells = cells[cells.tp_1 > cells.tp_0].copy()
-    site_order = (
-        improved_cells.groupby("site", as_index=False).tp_0.min().sort_values(["tp_0", "site"])["site"].tolist()
-    )
-    site_order.extend(site for site in solved["site"] if site not in site_order)
+    site_order = solved["site"].tolist()
     list_pages = (len(solved) + 16) // 17
     pages = 4 + list_pages + len(improved_cells) + len(solved) + 1
     prs = Presentation()
@@ -861,6 +855,7 @@ def build():
         "Sites are left out when DL user Throughput rose but data volume fell by 4% or more.",
         "Orange marks the site pre window. Green marks the site post window.",
         "Trend stops on 23 Dec. 24–26 Dec are excluded. L900 cells are dropped.",
+        "After the combined slides, sites are shown from the lowest pre DL user Throughput to the highest. Sites below 5 Mbps in pre come first.",
         "Cell slides follow each site, from the lowest starting DL user Throughput to the highest.",
         "Combined DL user Throughput uses the sum of Num divided by the sum of Denom.",
     ]
