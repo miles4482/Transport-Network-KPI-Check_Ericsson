@@ -38,9 +38,9 @@ FEG = Path("/tmp/eric_feg_site_daily.pkl")
 OSS = Path("/tmp/eric_oss_all_daily.pkl")
 BOOK = ROOT / "FEGE_Choked_Flat_Sites_Ericsson_v42.xlsx"
 CHARTS = Path("/tmp/eric_solved_all_charts")
-OUT = ROOT / "Solved_Sites_Ericsson_LongTrend_v14.pptx"
+OUT = ROOT / "Solved_Sites_Ericsson_LongTrend_v15.pptx"
 OSS_RAW = Path("/tmp/eric_raw/oss")
-CELL_CACHE = Path("/tmp/eric_solved_cells_site_windows_v14.pkl")
+CELL_CACHE = Path("/tmp/eric_solved_cells_site_windows_v15.pkl")
 CELL_DAILY = Path("/tmp/eric_solved_cells_daily_23dec.pkl")
 
 PRE_START = pd.Timestamp("2026-10-28")
@@ -76,29 +76,41 @@ def _issue_sites() -> dict[str, dict]:
 
 
 def _tx_increase_date(series: pd.Series):
+    """Latest sustained TX BW step. A later step replaces an earlier one."""
     series = series.sort_index()
+    series = series[series.index <= TREND_END]
+    steps = []
+    search = pd.Timestamp("2026-10-01")
+    base_start = pd.Timestamp("2026-09-01")
     last_start = TREND_END - pd.Timedelta(days=7)
-    for day in pd.date_range("2026-10-01", last_start, freq="D"):
-        prior = series.loc[day - pd.Timedelta(days=7) : day - pd.Timedelta(days=1)].dropna()
-        if len(prior) < 5:
+    while search <= last_start:
+        window = series.loc[max(base_start, search - pd.Timedelta(days=14)) : search - pd.Timedelta(days=1)].dropna()
+        if len(window) < 7:
+            search += pd.Timedelta(days=1)
             continue
-        base = float(prior.median())
-        value = series.get(day, float("nan"))
-        if base <= 0 or not np.isfinite(value):
-            continue
+        base = float(window.median())
+        found = None
         threshold = base + max(15.0, 0.15 * base)
-        if float(value) < threshold:
-            continue
-        hold = series.loc[day : day + pd.Timedelta(days=6)].dropna()
-        later = series.loc[day:TREND_END].dropna()
-        if len(hold) < 5 or later.empty:
-            continue
-        if float(hold.median()) < threshold:
-            continue
-        if float(later.median()) < base + max(10.0, 0.10 * base):
-            continue
-        return day
-    return None
+        for day in pd.date_range(search, last_start, freq="D"):
+            hold = series.loc[day : day + pd.Timedelta(days=6)].dropna()
+            later = series.loc[day:TREND_END].dropna()
+            if base <= 0 or len(hold) < 5 or later.empty:
+                continue
+            if float(hold.median()) >= threshold and float(later.median()) >= base + max(10.0, 0.10 * base):
+                found = day
+                break
+        if found is None:
+            break
+        step_day = found
+        for day in pd.date_range(found, min(found + pd.Timedelta(days=6), TREND_END), freq="D"):
+            value = series.get(day, float("nan"))
+            if np.isfinite(value) and float(value) >= threshold:
+                step_day = day
+                break
+        steps.append(step_day)
+        base_start = step_day + pd.Timedelta(days=7)
+        search = step_day + pd.Timedelta(days=14)
+    return steps[-1] if steps else None
 
 
 def _site_windows(step):
@@ -843,7 +855,7 @@ def build():
     slide = prs.slides.add_slide(blank)
     _header(slide, prs, "Annex — rules", "Solved-site check")
     annex = [
-        "Each site has its own TX BW increase date. The blue dotted line marks that date.",
+        "Each site has its own TX BW increase date. If TX BW increased in more than one step, the latest step is used. The blue dotted line marks that date.",
         "Pre is the 5 days before the TX BW increase. Post is the 5 days starting 3 days after the increase.",
         "A site is kept only when TX BW and DL user Throughput both rise after the increase and are still higher on 19–23 Dec.",
         "Sites are left out when DL user Throughput rose but data volume fell by 4% or more.",
