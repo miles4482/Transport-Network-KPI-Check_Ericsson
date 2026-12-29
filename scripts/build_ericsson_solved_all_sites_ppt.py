@@ -38,10 +38,10 @@ FEG = Path("/tmp/eric_feg_site_daily.pkl")
 OSS = Path("/tmp/eric_oss_all_bands_daily.pkl")
 BOOK = ROOT / "FEGE_Choked_Flat_Sites_Ericsson_v42.xlsx"
 CHARTS = Path("/tmp/eric_solved_all_charts")
-OUT = ROOT / "Solved_Sites_Ericsson_LongTrend_v18.pptx"
+OUT = ROOT / "Solved_Sites_Ericsson_LongTrend_v19.pptx"
 OSS_RAW = Path("/tmp/eric_raw/oss")
-CELL_CACHE = Path("/tmp/eric_solved_cells_site_windows_v18.pkl")
-CELL_DAILY = Path("/tmp/eric_solved_cells_daily_all_bands_23dec.pkl")
+CELL_CACHE = Path("/tmp/eric_solved_cells_site_windows_v19.pkl")
+CELL_DAILY = Path("/tmp/eric_solved_cells_daily_all_bands_v19.pkl")
 
 PRE_START = pd.Timestamp("2026-10-28")
 PRE_END = pd.Timestamp("2026-11-01")
@@ -623,6 +623,42 @@ def _post_cells_higher(solved: pd.DataFrame) -> set[str]:
     return drop
 
 
+def _band_silent_in_pre(solved: pd.DataFrame) -> set[str]:
+    """Sites where L1800 or L2100 volume is 0 in pre and above 0 in post."""
+    sites = set(solved["site"])
+    cols = ["Date", "Site Name", "EUtranCell Id", "Total Traffic (GB)"]
+    frames = []
+    for path in sorted(OSS_RAW.glob("*/*.csv")):
+        part = pd.read_csv(path, usecols=cols)
+        part = part[part["Site Name"].isin(sites)]
+        frames.append(part)
+    raw = pd.concat(frames, ignore_index=True)
+    raw["day"] = pd.to_datetime(raw["Date"].astype(str) + "-2026", format="%d-%b-%Y")
+    raw = raw[raw.day <= TREND_END]
+    raw["cell"] = raw["EUtranCell Id"].astype(str).str.strip()
+    raw["vol"] = pd.to_numeric(raw["Total Traffic (GB)"], errors="coerce").fillna(0.0)
+    token = raw["cell"].str[7:10]
+    raw["band"] = "L1800"
+    raw.loc[token.str.startswith("L09"), "band"] = "L900"
+    raw.loc[token.str.startswith("L21"), "band"] = "L2100"
+    raw.loc[token.str.startswith("L26"), "band"] = "L2600"
+    drop = set()
+    for item in solved.itertuples(index=False):
+        part = raw[raw["Site Name"] == item.site]
+        for band in ("L1800", "L2100"):
+            band_rows = part[part.band == band]
+            pre = band_rows[(band_rows.day >= item.pre_start) & (band_rows.day <= item.pre_end)]
+            post = band_rows[(band_rows.day >= item.post_start) & (band_rows.day <= item.post_end)]
+            if pre.empty or post.empty:
+                continue
+            pre_vol = float(pre.groupby("day").vol.sum().mean())
+            post_vol = float(post.groupby("day").vol.sum().mean())
+            if pre_vol <= 0.05 and post_vol > 0.05:
+                drop.add(item.site)
+                break
+    return drop
+
+
 def _earlier_solved() -> set[str]:
     global LATE_START, LATE_END
     saved = (LATE_START, LATE_END)
@@ -642,6 +678,10 @@ def build():
     table.loc[table["site"].isin(drop), "solved"] = False
     solved = table.loc[table["solved"]].copy()
     print(f"excluded {len(drop)} sites with more cells in post than in pre: {', '.join(sorted(drop))}")
+    silent = _band_silent_in_pre(solved)
+    table.loc[table["site"].isin(silent), "solved"] = False
+    solved = table.loc[table["solved"]].copy()
+    print(f"excluded {len(silent)} sites with L1800 or L2100 volume 0 in pre and above 0 in post: {', '.join(sorted(silent))}")
     solved["tp_gain"] = solved["tp1"] - solved["tp0"]
     solved["clear"] = [
         _clear_step(item, feg_by[item.site], oss_by[item.site])
@@ -881,6 +921,7 @@ def build():
         "Orange marks the site pre window. Green marks the site post window.",
         "Trend stops on 23 Dec. 24–26 Dec are excluded. Site and cell KPIs include L900, L1800, L2100, and L2600.",
         "Sites are left out when the post window has more cells than the pre window.",
+        "Sites are left out when L1800 or L2100 data volume is 0 in pre and above 0 in post.",
         "After the combined slides, sites are shown from the lowest pre DL user Throughput to the highest. Sites below 5 Mbps in pre come first.",
         "Cell slides follow each site, from the lowest starting DL user Throughput to the highest.",
         "Combined DL user Throughput uses the sum of Num divided by the sum of Denom.",
