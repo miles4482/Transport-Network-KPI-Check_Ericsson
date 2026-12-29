@@ -6,7 +6,7 @@ both trends agree on 19–23 Dec versus 28 Oct–1 Nov. 24–26 Dec are excluded
 FEG daily Max DL sum median up by 15 Mbps and 15%, and every December day
 at least 10 Mbps above the October median; DL user throughput up by 1 Mbps
 and 10%, and at least 0.3 Mbps above September; volume not down by more
-than 5%. L900 cells are dropped. UL is not used.
+than 5%. All bands are included: L900, L1800, L2100, and L2600. UL is not used.
 """
 
 from __future__ import annotations
@@ -35,13 +35,13 @@ from pptx.util import Inches, Pt
 
 ROOT = Path(__file__).resolve().parents[1]
 FEG = Path("/tmp/eric_feg_site_daily.pkl")
-OSS = Path("/tmp/eric_oss_all_daily.pkl")
+OSS = Path("/tmp/eric_oss_all_bands_daily.pkl")
 BOOK = ROOT / "FEGE_Choked_Flat_Sites_Ericsson_v42.xlsx"
 CHARTS = Path("/tmp/eric_solved_all_charts")
-OUT = ROOT / "Solved_Sites_Ericsson_LongTrend_v17.pptx"
+OUT = ROOT / "Solved_Sites_Ericsson_LongTrend_v18.pptx"
 OSS_RAW = Path("/tmp/eric_raw/oss")
-CELL_CACHE = Path("/tmp/eric_solved_cells_site_windows_v17.pkl")
-CELL_DAILY = Path("/tmp/eric_solved_cells_daily_23dec.pkl")
+CELL_CACHE = Path("/tmp/eric_solved_cells_site_windows_v18.pkl")
+CELL_DAILY = Path("/tmp/eric_solved_cells_daily_all_bands_23dec.pkl")
 
 PRE_START = pd.Timestamp("2026-10-28")
 PRE_END = pd.Timestamp("2026-11-01")
@@ -521,7 +521,6 @@ def _cell_daily(sites: set[str]) -> pd.DataFrame:
         part = part[part["Site Name"].isin(sites)]
         frames.append(part)
     raw = pd.concat(frames, ignore_index=True)
-    raw = raw[~raw["EUtranCell Id"].astype(str).str[7:10].eq("L09")].copy()
     raw["day"] = pd.to_datetime(raw["Date"].astype(str) + "-2026", format="%d-%b-%Y")
     raw = raw[raw.day <= TREND_END]
     raw["tp"] = raw["Average User Throughput in DownLink (Mbps)_Num"] / raw["Average User Throughput in DownLink (Mbps)_Denom"]
@@ -552,7 +551,6 @@ def _solved_cells(sites: set[str], windows: dict) -> pd.DataFrame:
     raw = pd.concat(frames, ignore_index=True)
     raw["day"] = pd.to_datetime(raw["Date"].astype(str) + "-2026", format="%d-%b-%Y")
     raw = raw[raw.day <= TREND_END]
-    raw = raw[~raw["EUtranCell Id"].astype(str).str[7:10].eq("L09")]
     raw = raw.rename(
         columns={
             "Total Traffic (GB)": "vol",
@@ -602,8 +600,8 @@ def _add_table(slide, headers, widths, rows, left, top, height, highlight=None):
     return grid
 
 
-def _l2600_absent_in_pre(solved: pd.DataFrame) -> set[str]:
-    """Sites with no L2600 cell in pre and at least one L2600 cell in post."""
+def _post_cells_higher(solved: pd.DataFrame) -> set[str]:
+    """Sites whose post window has more cells than the pre window. All bands."""
     sites = set(solved["site"])
     cols = ["Date", "Site Name", "EUtranCell Id"]
     frames = []
@@ -614,13 +612,13 @@ def _l2600_absent_in_pre(solved: pd.DataFrame) -> set[str]:
     raw = pd.concat(frames, ignore_index=True)
     raw["day"] = pd.to_datetime(raw["Date"].astype(str) + "-2026", format="%d-%b-%Y")
     raw = raw[raw.day <= TREND_END]
-    raw["l26"] = raw["EUtranCell Id"].astype(str).str.strip().str[7:10].str.startswith("L26")
+    raw["cell"] = raw["EUtranCell Id"].astype(str).str.strip()
     drop = set()
     for item in solved.itertuples(index=False):
-        part = raw[(raw["Site Name"] == item.site) & raw.l26]
-        pre = part[(part.day >= item.pre_start) & (part.day <= item.pre_end)]
-        post = part[(part.day >= item.post_start) & (part.day <= item.post_end)]
-        if pre.empty and not post.empty:
+        part = raw[raw["Site Name"] == item.site]
+        pre_n = part.loc[(part.day >= item.pre_start) & (part.day <= item.pre_end), "cell"].nunique()
+        post_n = part.loc[(part.day >= item.post_start) & (part.day <= item.post_end), "cell"].nunique()
+        if post_n > pre_n:
             drop.add(item.site)
     return drop
 
@@ -640,10 +638,10 @@ def build():
     CHARTS.mkdir(parents=True, exist_ok=True)
     table, feg_by, oss_by, issue_n = score()
     solved = table.loc[table["solved"]].copy()
-    drop = _l2600_absent_in_pre(solved)
+    drop = _post_cells_higher(solved)
     table.loc[table["site"].isin(drop), "solved"] = False
     solved = table.loc[table["solved"]].copy()
-    print(f"excluded {len(drop)} sites with L2600 absent in pre and present in post: {', '.join(sorted(drop))}")
+    print(f"excluded {len(drop)} sites with more cells in post than in pre: {', '.join(sorted(drop))}")
     solved["tp_gain"] = solved["tp1"] - solved["tp0"]
     solved["clear"] = [
         _clear_step(item, feg_by[item.site], oss_by[item.site])
@@ -880,9 +878,9 @@ def build():
         "Pre is the 5 days before the TX BW increase. Post is the 5 days starting 3 days after the increase.",
         "A site is kept only when TX BW and DL user Throughput both rise after the increase and are still higher on 19–23 Dec.",
         "Sites are left out when DL user Throughput rose but data volume fell by 4% or more.",
-        "Sites are left out when L2600 cells are absent in pre and present in post.",
         "Orange marks the site pre window. Green marks the site post window.",
-        "Trend stops on 23 Dec. 24–26 Dec are excluded. L900 cells are dropped.",
+        "Trend stops on 23 Dec. 24–26 Dec are excluded. Site and cell KPIs include L900, L1800, L2100, and L2600.",
+        "Sites are left out when the post window has more cells than the pre window.",
         "After the combined slides, sites are shown from the lowest pre DL user Throughput to the highest. Sites below 5 Mbps in pre come first.",
         "Cell slides follow each site, from the lowest starting DL user Throughput to the highest.",
         "Combined DL user Throughput uses the sum of Num divided by the sum of Denom.",
