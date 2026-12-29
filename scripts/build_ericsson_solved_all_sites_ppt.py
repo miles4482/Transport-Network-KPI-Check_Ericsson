@@ -38,9 +38,9 @@ FEG = Path("/tmp/eric_feg_site_daily.pkl")
 OSS = Path("/tmp/eric_oss_all_bands_daily.pkl")
 BOOK = ROOT / "FEGE_Choked_Flat_Sites_Ericsson_v42.xlsx"
 CHARTS = Path("/tmp/eric_solved_all_charts")
-OUT = ROOT / "Solved_Sites_Ericsson_LongTrend_v19.pptx"
+OUT = ROOT / "Solved_Sites_Ericsson_LongTrend_v20.pptx"
 OSS_RAW = Path("/tmp/eric_raw/oss")
-CELL_CACHE = Path("/tmp/eric_solved_cells_site_windows_v19.pkl")
+CELL_CACHE = Path("/tmp/eric_solved_cells_site_windows_v20.pkl")
 CELL_DAILY = Path("/tmp/eric_solved_cells_daily_all_bands_v19.pkl")
 
 PRE_START = pd.Timestamp("2026-10-28")
@@ -405,6 +405,42 @@ def _cell_chart(path, daily, site, cell, step, pre_start, pre_end, post_start, p
     plt.close(fig)
 
 
+def _cell_chart_compact(path, daily, site, cell, step, pre_start, pre_end, post_start, post_end):
+    fig, axes = plt.subplots(2, 1, figsize=(6.15, 2.35), sharex=True, facecolor="white")
+    days = pd.to_datetime(daily["day"])
+    bar_colors = [OCT_COLOR if pre_start <= day <= pre_end else DEC_COLOR if post_start <= day <= post_end else VOL_COLOR for day in days]
+    axes[0].bar(days, daily["vol"], color=bar_colors, width=0.85, zorder=3)
+    axes[0].set_title(f"{cell}   ·   Data volume", loc="left", fontsize=8, color="#0B2545", fontweight="bold")
+    axes[0].set_ylabel("GB", fontsize=7)
+    _volume_scale(axes[0], daily["vol"])
+    tp = pd.to_numeric(daily["tp"], errors="coerce").replace([np.inf, -np.inf], np.nan)
+    axes[1].plot(days, tp, color=TP_COLOR, lw=1.5, zorder=3)
+    _window_line(axes[1], days, tp, pre_start, pre_end, OCT_COLOR)
+    _window_line(axes[1], days, tp, post_start, post_end, DEC_COLOR)
+    axes[1].set_title("DL user Throughput", loc="left", fontsize=8, color="#9F1239", fontweight="bold")
+    axes[1].set_ylabel("Mbps", fontsize=7)
+    for axis in axes:
+        _step_mark(axis, step)
+        _bands(axis, pre_start, pre_end, post_start, post_end)
+        _style_axis(axis)
+        axis.tick_params(labelsize=6)
+        axis.legend(
+            handles=[
+                Patch(facecolor="#F59E0B", alpha=0.35, label="Pre"),
+                Patch(facecolor="#22C55E", alpha=0.35, label="Post"),
+                Line2D([0], [0], color=STEP_COLOR, lw=1.2, ls=":", label="TX BW increase"),
+            ],
+            loc="upper left",
+            fontsize=5,
+            frameon=True,
+            framealpha=0.9,
+        )
+    _volume_scale(axes[0], daily["vol"])
+    fig.tight_layout(pad=0.25)
+    fig.savefig(path, dpi=100, facecolor="white")
+    plt.close(fig)
+
+
 def _combined_series(solved_sites):
     feg = pd.read_pickle(FEG)
     oss = pd.read_pickle(OSS)
@@ -563,16 +599,16 @@ def _solved_cells(sites: set[str], windows: dict) -> pd.DataFrame:
         parts = []
         for site, bounds in windows.items():
             start, end = bounds[which]
-            part = raw[(raw["Site Name"] == site) & (raw.day >= start) & (raw.day <= end) & (raw.d > 0)]
+            part = raw[(raw["Site Name"] == site) & (raw.day >= start) & (raw.day <= end)]
             parts.append(part)
         part = pd.concat(parts, ignore_index=True)
         grouped = part.groupby(["Site Name", "EUtranCell Id"], as_index=False).agg(n=("n", "sum"), d=("d", "sum"), vol=("vol", "mean"))
-        grouped["tp"] = grouped["n"] / grouped["d"]
+        grouped["tp"] = grouped["n"] / grouped["d"].where(grouped["d"] > 0)
         return grouped
 
     before = _window("pre")
     now = _window("post")
-    cells = before.merge(now, on=["Site Name", "EUtranCell Id"], suffixes=("_0", "_1"))
+    cells = before.merge(now, on=["Site Name", "EUtranCell Id"], how="outer", suffixes=("_0", "_1"))
     cells = cells.sort_values(["tp_0", "Site Name", "EUtranCell Id"]).reset_index(drop=True)
     cells = cells.rename(columns={"Site Name": "site", "EUtranCell Id": "cell"})
     cells.to_pickle(CELL_CACHE)
@@ -694,10 +730,16 @@ def build():
     }
     cells = _solved_cells(set(solved["site"]), windows)
     daily = _cell_daily(set(solved["site"]))
-    improved_cells = cells[cells.tp_1 > cells.tp_0].copy()
+    known = set(zip(cells["site"], cells["cell"]))
+    extra = daily[["site", "cell"]].drop_duplicates()
+    extra = extra[~extra.apply(lambda row: (row.site, row.cell) in known, axis=1)]
+    if len(extra):
+        cells = pd.concat([cells, extra], ignore_index=True)
+    cells["tp_sort"] = cells["tp_0"].fillna(1_000_000)
     site_order = solved["site"].tolist()
     list_pages = (len(solved) + 16) // 17
-    pages = 4 + list_pages + len(improved_cells) + len(solved) + 1
+    cell_pages = int(sum((len(cells[cells.site == site]) + 3) // 4 for site in site_order))
+    pages = 4 + list_pages + cell_pages + len(solved) + 1
     prs = Presentation()
     prs.slide_width = Inches(13.333)
     prs.slide_height = Inches(7.5)
@@ -723,7 +765,7 @@ def build():
     vol_up = int((solved.vol1 > solved.vol0).sum())
     vol_held = int((solved.vol1 <= solved.vol0).sum())
 
-    improved = int((cells.tp_1 > cells.tp_0).sum())
+    improved = int((cells.tp_1 > cells.tp_0).fillna(False).sum())
     low = cells[cells.tp_0 < 7]
     reached = int((low.tp_1 >= 7).sum())
     slide = prs.slides.add_slide(blank)
@@ -886,28 +928,39 @@ def build():
         _chart(png, feg_by[item.site], oss_by[item.site], item.site, item.rx0, step, item.pre_start, item.pre_end, item.post_start, item.post_end)
         page += 1
         _add_site_slide(prs, blank, item, site_i, len(site_order), png, page, pages, bool(item.clear))
-        site_cells = improved_cells[improved_cells.site == site].sort_values(["tp_0", "cell"])
-        for cell_i, cell in enumerate(site_cells.itertuples(index=False), start=1):
-            series = daily_by.get((cell.site, cell.cell))
-            if series is None or series.empty:
-                continue
-            cell_png = CHARTS / f"cell_{cell.site}_{cell.cell}.png"
-            _cell_chart(cell_png, series, cell.site, cell.cell, step, item.pre_start, item.pre_end, item.post_start, item.post_end)
+        site_cells = cells[cells.site == site].sort_values(["tp_sort", "cell"])
+        records = list(site_cells.itertuples(index=False))
+        for start in range(0, len(records), 4):
+            chunk = records[start : start + 4]
             slide = prs.slides.add_slide(blank)
-            _header(slide, prs, f"Cell trend: {cell.site}  ·  {cell.cell}", "")
-            slide.shapes.add_picture(str(cell_png), Inches(0.28), Inches(0.98), Inches(12.7), Inches(4.55))
-            notes = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Inches(0.28), Inches(5.65), Inches(12.75), Inches(1.35))
-            notes.fill.solid()
-            notes.fill.fore_color.rgb = RGBColor(0xF7, 0xF9, 0xFB)
-            notes.line.color.rgb = RGBColor(0xD0, 0xD7, 0xE2)
-            tf = notes.text_frame
-            tf.word_wrap = True
-            tf.paragraphs[0].alignment = PP_ALIGN.LEFT
-            _set_run(tf.paragraphs[0], f"DL user Throughput up {cell.tp_1 - cell.tp_0:.2f} Mbps.  {cell.tp_0:.2f} → {cell.tp_1:.2f} Mbps.", 14, RGBColor(0x9F, 0x12, 0x39), True)
-            p = tf.add_paragraph()
-            p.alignment = PP_ALIGN.LEFT
-            vol_word = "up" if cell.vol_1 > cell.vol_0 else "down" if cell.vol_1 < cell.vol_0 else "held"
-            _set_run(p, f"Data volume {vol_word}.  {cell.vol_0:.1f} → {cell.vol_1:.1f} GB.", 13, INK, False)
+            _header(slide, prs, f"Cells: {site}", "")
+            for slot, cell in enumerate(chunk):
+                series = daily_by.get((cell.site, cell.cell))
+                if series is None or series.empty:
+                    continue
+                cell_png = CHARTS / f"cell4_{cell.site}_{cell.cell}.png"
+                _cell_chart_compact(cell_png, series, cell.site, cell.cell, step, item.pre_start, item.pre_end, item.post_start, item.post_end)
+                col = slot % 2
+                row = slot // 2
+                left = Inches(0.16 + col * 6.58)
+                top = Inches(0.86 + row * 3.12)
+                slide.shapes.add_picture(str(cell_png), left, top, Inches(6.42), Inches(2.42))
+                note = slide.shapes.add_textbox(left, top + Inches(2.40), Inches(6.42), Inches(0.62))
+                note.text_frame.word_wrap = True
+                if pd.notna(cell.tp_0) and pd.notna(cell.tp_1):
+                    delta = cell.tp_1 - cell.tp_0
+                    word = "up" if delta > 0 else "down" if delta < 0 else "held"
+                    tp_text = f"DL user Throughput {word} {abs(delta):.2f} Mbps.  {cell.tp_0:.2f} → {cell.tp_1:.2f} Mbps."
+                else:
+                    tp_text = "DL user Throughput —"
+                note.text_frame.paragraphs[0].alignment = PP_ALIGN.LEFT
+                _set_run(note.text_frame.paragraphs[0], tp_text, 9, RGBColor(0x9F, 0x12, 0x39), True)
+                vol_0 = 0.0 if pd.isna(cell.vol_0) else float(cell.vol_0)
+                vol_1 = 0.0 if pd.isna(cell.vol_1) else float(cell.vol_1)
+                vol_word = "up" if vol_1 > vol_0 else "down" if vol_1 < vol_0 else "held"
+                p = note.text_frame.add_paragraph()
+                p.alignment = PP_ALIGN.LEFT
+                _set_run(p, f"Data volume {vol_word}.  {vol_0:.1f} → {vol_1:.1f} GB.", 8, INK, False)
             page += 1
             _footer(slide, page, pages)
 
@@ -923,7 +976,7 @@ def build():
         "Sites are left out when the post window has more cells than the pre window.",
         "Sites are left out when L1800 or L2100 data volume is 0 in pre and above 0 in post.",
         "After the combined slides, sites are shown from the lowest pre DL user Throughput to the highest. Sites below 5 Mbps in pre come first.",
-        "Cell slides follow each site, from the lowest starting DL user Throughput to the highest.",
+        "Every cell of the site is shown, 4 cells on one slide, from the lowest starting DL user Throughput to the highest.",
         "Combined DL user Throughput uses the sum of Num divided by the sum of Denom.",
     ]
     box = slide.shapes.add_textbox(Inches(0.40), Inches(1.15), Inches(12.5), Inches(5.6))
